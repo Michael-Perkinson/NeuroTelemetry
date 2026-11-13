@@ -38,8 +38,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.controllers.pressure_controller import (
     load_pressure_data,
+    pressure_analysis_folder,
     run_pressure_pipeline,
 )
+from src.core.ingestion.telemetry_processing import ALIGNMENT_TIME_FORMAT
+from src.core.validation import require_positive_integer
 
 REQUIRED_COLUMNS = {
     "telemetry_file",
@@ -49,7 +52,7 @@ REQUIRED_COLUMNS = {
     "bin_size",
 }
 
-VIDEO_TIME_FORMAT = "%d/%m/%Y %I:%M:%S %p"
+VIDEO_TIME_FORMAT = ALIGNMENT_TIME_FORMAT
 ACCEPTED_TEXT_FORMATS = (
     VIDEO_TIME_FORMAT,
     "%d/%m/%Y %H:%M:%S",
@@ -70,9 +73,14 @@ def read_batch_config(config_path: Path) -> pd.DataFrame:
     raise ValueError("Batch config must be a .csv, .xlsx, or .xlsm file.")
 
 
+def _is_missing(value: object) -> bool:
+    """Whether a config cell is None or a pandas missing value (not text)."""
+    return value is None or (not isinstance(value, str) and pd.isna(value))
+
+
 def normalize_video_time(value: object) -> str:
     """Normalize supported Excel/text timestamps to the pipeline format."""
-    if value is None or (not isinstance(value, str) and pd.isna(value)):
+    if _is_missing(value):
         raise ValueError("video_time is blank")
 
     parsed: datetime
@@ -102,6 +110,123 @@ def normalize_video_time(value: object) -> str:
     return parsed.strftime(VIDEO_TIME_FORMAT)
 
 
+def _required_batch_text(value: object, name: str) -> str:
+    """Return a non-blank batch text field or raise a row-specific error."""
+    text = "" if _is_missing(value) else str(value).strip()
+    if not text:
+        raise ValueError(f"{name} is blank")
+    return text
+
+
+# (config row number, telemetry path, event path, behaviour, video time, bin size)
+BatchRow = tuple[int, Path, Path, str, str, int]
+
+
+def _validate_batch_rows(
+    config: pd.DataFrame,
+) -> tuple[dict[object, BatchRow], dict[object, str]]:
+    """Validate scalar row fields before output collision preflight."""
+    valid_rows: dict[object, BatchRow] = {}
+    errors: dict[object, str] = {}
+    for row_number, (row_index, row) in enumerate(config.iterrows(), start=1):
+        try:
+            telemetry_text = _required_batch_text(
+                row["telemetry_file"], f"config row {row_number} telemetry_file"
+            )
+            telemetry_path = Path(telemetry_text)
+            event_text = _required_batch_text(
+                row["event_file"], f"config row {row_number} event_file"
+            )
+            event_path = Path(event_text)
+            behaviour = _required_batch_text(
+                row["behaviour"], f"config row {row_number} behaviour"
+            )
+            try:
+                video_time = normalize_video_time(row["video_time"])
+            except ValueError as exc:
+                raise ValueError(f"config row {row_number} {exc}") from exc
+            bin_size = require_positive_integer(
+                row["bin_size"], f"config row {row_number} bin_size"
+            )
+        except (TypeError, ValueError) as exc:
+            errors[row_index] = str(exc)
+            continue
+        valid_rows[row_index] = (
+            row_number,
+            telemetry_path,
+            event_path,
+            behaviour,
+            video_time,
+            bin_size,
+        )
+    return valid_rows, errors
+
+
+def _output_folder_collisions(
+    config: pd.DataFrame, output_dir: Path | None
+) -> list[list[int]]:
+    """Group all config rows that would share one analysis folder."""
+    destinations: dict[str, list[int]] = {}
+    for row_number, raw_path in enumerate(config["telemetry_file"], start=1):
+        telemetry_path = Path(str(raw_path).strip())
+        destination = pressure_analysis_folder(telemetry_path, output_dir)
+        destinations.setdefault(str(destination.resolve()).casefold(), []).append(
+            row_number
+        )
+    return [rows for rows in destinations.values() if len(rows) > 1]
+
+
+def _run_batch_row(
+    position: int, n_total: int, batch_row: BatchRow, output_dir: Path | None
+) -> bool:
+    """Run one validated recording and report whether it produced results."""
+    (
+        _row_number,
+        telemetry_path,
+        event_path,
+        behaviour,
+        video_time,
+        bin_size,
+    ) = batch_row
+
+    print(f"\n{'=' * 70}")
+    print(f"[{position}/{n_total}] {telemetry_path.name}")
+    print(f"  Behaviour : {behaviour}")
+    print(f"  Video time: {video_time}")
+    print(f"  Bin size  : {bin_size} s")
+    print(f"{'=' * 70}")
+
+    if not telemetry_path.exists():
+        print(f"  ERROR: telemetry file not found: {telemetry_path}")
+        return False
+    if not event_path.exists():
+        print(f"  ERROR: event file not found: {event_path}")
+        return False
+
+    try:
+        telemetry_df, event_df = load_pressure_data(telemetry_path, event_path)
+        result = run_pressure_pipeline(
+            telemetry_df=telemetry_df,
+            event_df=event_df,
+            behaviour_to_plot=behaviour,
+            video_time=video_time,
+            bin_size_sec=bin_size,
+            output_path=telemetry_path,
+            analysis_root=output_dir,
+            event_path=event_path,
+            log_callback=lambda msg: print(f"  {msg}"),
+        )
+        if result:
+            print(f"  Done. Output: {result['analysis_folder']}")
+            return True
+        print("  WARNING: pipeline returned no result (no valid time windows?).")
+        return False
+    except Exception:
+        print(f"  ERROR running pipeline for {telemetry_path.name}:")
+        traceback.print_exc()
+        return False
+
+
 def run_batch(config_path: Path, output_dir: Path | None = None) -> bool:
     config = read_batch_config(config_path)
 
@@ -116,15 +241,9 @@ def run_batch(config_path: Path, output_dir: Path | None = None) -> bool:
             "define the telemetry reference."
         )
 
-    destinations: dict[str, list[int]] = {}
-    for row_number, raw_path in enumerate(config["telemetry_file"], start=1):
-        telemetry_path = Path(str(raw_path).strip())
-        destination_root = output_dir or telemetry_path.parent / "extracted_data"
-        destination = destination_root / f"{telemetry_path.stem}_PressureAnalysis"
-        destinations.setdefault(str(destination.resolve()).casefold(), []).append(
-            row_number
-        )
-    collisions = [rows for rows in destinations.values() if len(rows) > 1]
+    validated_rows, row_errors = _validate_batch_rows(config)
+
+    collisions = _output_folder_collisions(config, output_dir)
     if collisions:
         rows_label = "; ".join(
             ", ".join(str(row) for row in rows) for rows in collisions
@@ -140,58 +259,15 @@ def run_batch(config_path: Path, output_dir: Path | None = None) -> bool:
     n_ok = 0
     n_fail = 0
 
-    for i, row in config.iterrows():
-        try:
-            telemetry_path = Path(str(row["telemetry_file"]).strip())
-            event_path = Path(str(row["event_file"]).strip())
-            behaviour = str(row["behaviour"]).strip()
-            video_time = normalize_video_time(row["video_time"])
-            bin_size = int(row["bin_size"])
-        except (TypeError, ValueError) as exc:
-            print(f"[{i + 1}/{n_total}] CONFIG ERROR: {exc}")
+    for position, (row_index, _row) in enumerate(config.iterrows(), start=1):
+        if row_index in row_errors:
+            print(f"[{position}/{n_total}] CONFIG ERROR: {row_errors[row_index]}")
             n_fail += 1
             continue
 
-        print(f"\n{'=' * 70}")
-        print(f"[{i + 1}/{n_total}] {telemetry_path.name}")
-        print(f"  Behaviour : {behaviour}")
-        print(f"  Video time: {video_time}")
-        print(f"  Bin size  : {bin_size} s")
-        print(f"{'=' * 70}")
-
-        if not telemetry_path.exists():
-            print(f"  ERROR: telemetry file not found: {telemetry_path}")
-            n_fail += 1
-            continue
-        if not event_path.exists():
-            print(f"  ERROR: event file not found: {event_path}")
-            n_fail += 1
-            continue
-
-        try:
-            telemetry_df, event_df = load_pressure_data(telemetry_path, event_path)
-            result = run_pressure_pipeline(
-                telemetry_df=telemetry_df,
-                event_df=event_df,
-                behaviour_to_plot=behaviour,
-                video_time=video_time,
-                bin_size_sec=bin_size,
-                output_path=telemetry_path,
-                analysis_root=output_dir,
-                event_path=event_path,
-                log_callback=lambda msg: print(f"  {msg}"),
-            )
-            if result:
-                print(f"  Done. Output: {result['analysis_folder']}")
-                n_ok += 1
-            else:
-                print(
-                    "  WARNING: pipeline returned no result (no valid time windows?)."
-                )
-                n_fail += 1
-        except Exception:
-            print(f"  ERROR running pipeline for {telemetry_path.name}:")
-            traceback.print_exc()
+        if _run_batch_row(position, n_total, validated_rows[row_index], output_dir):
+            n_ok += 1
+        else:
             n_fail += 1
 
     print(f"\n{'=' * 70}")

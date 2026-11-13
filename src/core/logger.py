@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +24,13 @@ def _get_logger() -> logging.Logger:
 
 def log_info(message: str) -> None:
     _get_logger().info(message)
+
+
+def resolve_log_callback(
+    callback: Callable[[str], None] | None,
+) -> Callable[[str], None]:
+    """Return a caller callback or the application logger as a fallback."""
+    return callback if callback else log_info
 
 
 def log_error(message: str) -> None:

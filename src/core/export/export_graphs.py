@@ -8,6 +8,109 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from src.core.logger import log_info, log_warning
+from src.core.respiratory.signal_processing import filter_df_by_time
+
+
+def _values_at_times(
+    data: pd.DataFrame, signal_col: str, times: Sequence[float]
+) -> pd.Series:
+    """Look up signal values at exact time points, dropping missing matches."""
+    signal = data[signal_col].set_axis(data["TimeSinceReference"])
+    return signal.reindex(pd.Index(times)).dropna()
+
+
+def _activity_minute_bins(activity_data: pd.DataFrame) -> pd.DataFrame:
+    """Average activity into the one-minute bins used by both plot types."""
+    minute_bin = (activity_data["TimeSinceReference"] // 60).astype(int).rename("Bin")
+    return activity_data["Activity"].groupby(minute_bin).mean().reset_index()
+
+
+def _has_signal(df: pd.DataFrame, signal_col: str) -> bool:
+    """Return whether an optional trace has rows plus time and signal columns."""
+    return not df.empty and "TimeSinceReference" in df and signal_col in df
+
+
+def _main_y_range(main_df: pd.DataFrame, main_signal_col: str):
+    """Return the main trace's y-limits and span."""
+    ymin, ymax = main_df[main_signal_col].min(), main_df[main_signal_col].max()
+    return ymin, ymax, ymax - ymin
+
+
+def _main_signal_color(main_signal_label: str) -> str:
+    return "black" if main_signal_label == "Pressure" else "green"
+
+
+def _scaled_activity_bars(
+    activity_df: pd.DataFrame, yrange: float
+) -> tuple[pd.Series, pd.Series]:
+    """Return minute bins and bar heights scaled to 30% of the main y-range."""
+    activity_binned = _activity_minute_bins(activity_df)
+    scale = yrange * 0.3
+    heights = (activity_binned["Activity"] / activity_binned["Activity"].max()) * scale
+    return activity_binned["Bin"], heights
+
+
+def _atm_within_main_range(
+    atm_pressure_data: pd.DataFrame | None, main_df: pd.DataFrame
+) -> pd.DataFrame | None:
+    """Clip AtmPressure to the main trace's time span, or None if unavailable."""
+    if (
+        atm_pressure_data is None
+        or atm_pressure_data.empty
+        or "AtmPressure" not in atm_pressure_data.columns
+    ):
+        return None
+    return atm_pressure_data[
+        (atm_pressure_data["TimeSinceReference"] >= main_df["TimeSinceReference"].min())
+        & (
+            atm_pressure_data["TimeSinceReference"]
+            <= main_df["TimeSinceReference"].max()
+        )
+    ]
+
+
+def _write_plot_pair(
+    main_df: pd.DataFrame,
+    temp_df: pd.DataFrame,
+    activity_df: pd.DataFrame,
+    peak_times: list[float],
+    pre_peak_times: list[float],
+    title: str,
+    main_signal_col: str,
+    main_signal_label: str,
+    html_path: str,
+    svg_path: str,
+    kind: str,
+    **overlays,
+) -> None:
+    """Write the interactive HTML and static SVG versions of one plot."""
+    fig_html = create_interactive_plot(
+        main_df,
+        temp_df,
+        activity_df,
+        peak_times,
+        pre_peak_times,
+        title,
+        main_signal_col,
+        main_signal_label,
+        **overlays,
+    )
+    fig_html.write_html(html_path)
+    log_info(f"Saved {kind} HTML: {html_path}")
+
+    create_static_plot(
+        main_df,
+        temp_df,
+        activity_df,
+        peak_times,
+        pre_peak_times,
+        svg_path,
+        title,
+        main_signal_col,
+        main_signal_label,
+        **overlays,
+    )
+    log_info(f"Saved {kind} SVG: {svg_path}")
 
 
 def export_full_time_range_plot(
@@ -35,8 +138,8 @@ def export_full_time_range_plot(
     )
 
     title = f"{behaviour_to_plot}: Full Time Range {min_time:.2f} to {max_time:.2f}"
-
-    fig_html = create_interactive_plot(
+    stem = f"{file_base}_full_trace_{min_time:.2f}_to_{max_time:.2f}"
+    _write_plot_pair(
         main_filtered,
         temp_filtered,
         activity_filtered,
@@ -45,34 +148,12 @@ def export_full_time_range_plot(
         title,
         main_signal_col,
         main_signal_label,
+        html_path=os.path.join(full_trace_folder, f"{stem}.html"),
+        svg_path=os.path.join(full_trace_folder, f"{stem}.svg"),
+        kind="full trace",
         atm_pressure_data=atm_pressure_data,
         behavior_windows=behavior_windows,
     )
-    save_path_html = os.path.join(
-        full_trace_folder,
-        f"{file_base}_full_trace_{min_time:.2f}_to_{max_time:.2f}.html",
-    )
-    fig_html.write_html(save_path_html)
-    log_info(f"Saved full trace HTML: {save_path_html}")
-
-    save_path_svg = os.path.join(
-        full_trace_folder,
-        f"{file_base}_full_trace_{min_time:.2f}_to_{max_time:.2f}.svg",
-    )
-    create_static_plot(
-        main_filtered,
-        temp_filtered,
-        activity_filtered,
-        valid_peak_times,
-        valid_pre_peak_times,
-        save_path_svg,
-        title,
-        main_signal_col,
-        main_signal_label,
-        atm_pressure_data=atm_pressure_data,
-        behavior_windows=behavior_windows,
-    )
-    log_info(f"Saved full trace SVG: {save_path_svg}")
 
 
 def prepare_peaks_for_range(
@@ -125,12 +206,11 @@ def export_behavior_plots_per_window(
             continue
 
         title = f"{behaviour_to_plot} from {start_time:.2f} to {end_time:.2f}"
-
-        html_path = os.path.join(
-            html_save_folder,
-            f"{behaviour_to_plot}_behavior_{i}_from_{start_time:.2f}_to_{end_time:.2f}.html",
+        stem = (
+            f"{behaviour_to_plot}_behavior_{i}_from_{start_time:.2f}_to_{end_time:.2f}"
         )
-        fig_html = create_interactive_plot(
+
+        _write_plot_pair(
             pressure_segment,
             temp_segment,
             activity_segment,
@@ -139,26 +219,10 @@ def export_behavior_plots_per_window(
             title,
             main_signal_col,
             main_signal_label,
+            html_path=os.path.join(html_save_folder, f"{stem}.html"),
+            svg_path=os.path.join(svg_save_folder, f"{stem}.svg"),
+            kind="behavior",
         )
-        fig_html.write_html(html_path)
-        log_info(f"Saved behavior HTML: {html_path}")
-
-        svg_path = os.path.join(
-            svg_save_folder,
-            f"{behaviour_to_plot}_behavior_{i}_from_{start_time:.2f}_to_{end_time:.2f}.svg",
-        )
-        create_static_plot(
-            pressure_segment,
-            temp_segment,
-            activity_segment,
-            peak_times,
-            pre_peak_times,
-            svg_path,
-            title,
-            main_signal_col,
-            main_signal_label,
-        )
-        log_info(f"Saved behavior SVG: {svg_path}")
 
     log_info("Finished exporting all interactive and static plots to folders.")
 
@@ -177,10 +241,9 @@ def create_interactive_plot(
 ) -> go.Figure:
     fig = go.Figure()
 
-    ymin, ymax = main_df[main_signal_col].min(), main_df[main_signal_col].max()
-    yrange = ymax - ymin
+    ymin, ymax, yrange = _main_y_range(main_df, main_signal_col)
 
-    main_color = "black" if main_signal_label == "Pressure" else "green"
+    main_color = _main_signal_color(main_signal_label)
     fig.add_trace(
         go.Scatter(
             x=main_df["TimeSinceReference"] / 60,
@@ -192,7 +255,7 @@ def create_interactive_plot(
         )
     )
 
-    if not temp_df.empty:
+    if _has_signal(temp_df, "Temp"):
         fig.add_trace(
             go.Scatter(
                 x=temp_df["TimeSinceReference"] / 60,
@@ -204,17 +267,12 @@ def create_interactive_plot(
             )
         )
 
-    if not activity_df.empty:
-        act_binned = activity_df.copy()
-        act_binned["Bin"] = (act_binned["TimeSinceReference"] // 60).astype(int)
-        activity_binned = act_binned.groupby("Bin")["Activity"].mean().reset_index()
-
-        scale = yrange * 0.3
+    if _has_signal(activity_df, "Activity"):
+        activity_bins, activity_heights = _scaled_activity_bars(activity_df, yrange)
         fig.add_trace(
             go.Bar(
-                x=activity_binned["Bin"],  # minutes
-                y=(activity_binned["Activity"] / activity_binned["Activity"].max())
-                * scale,
+                x=activity_bins,  # minutes
+                y=activity_heights,
                 base=ymin,
                 width=1,  # 1 min wide
                 name="Activity (1-min bins)",
@@ -226,8 +284,7 @@ def create_interactive_plot(
         fig.update_layout(bargap=0)
 
     if peak_times:
-        peak_series = main_df.set_index("TimeSinceReference")[main_signal_col]
-        peak_vals = peak_series.reindex(pd.Index(peak_times)).dropna()
+        peak_vals = _values_at_times(main_df, main_signal_col, peak_times)
         fig.add_trace(
             go.Scatter(
                 x=peak_vals.index / 60,
@@ -240,8 +297,7 @@ def create_interactive_plot(
         )
 
     if pre_peak_times:
-        pre_series = main_df.set_index("TimeSinceReference")[main_signal_col]
-        pre_vals = pre_series.reindex(pd.Index(pre_peak_times)).dropna()
+        pre_vals = _values_at_times(main_df, main_signal_col, pre_peak_times)
         fig.add_trace(
             go.Scatter(
                 x=pre_vals.index / 60,
@@ -253,21 +309,8 @@ def create_interactive_plot(
             )
         )
 
-    if (
-        atm_pressure_data is not None
-        and not atm_pressure_data.empty
-        and "AtmPressure" in atm_pressure_data.columns
-    ):
-        atm_filtered = atm_pressure_data[
-            (
-                atm_pressure_data["TimeSinceReference"]
-                >= main_df["TimeSinceReference"].min()
-            )
-            & (
-                atm_pressure_data["TimeSinceReference"]
-                <= main_df["TimeSinceReference"].max()
-            )
-        ]
+    atm_filtered = _atm_within_main_range(atm_pressure_data, main_df)
+    if atm_filtered is not None:
         fig.add_trace(
             go.Scatter(
                 x=atm_filtered["TimeSinceReference"] / 60,
@@ -327,10 +370,9 @@ def create_static_plot(
 ):
     fig, ax1 = plt.subplots(figsize=(12, 6))
 
-    ymin, ymax = main_df[main_signal_col].min(), main_df[main_signal_col].max()
-    yrange = ymax - ymin
+    ymin, ymax, yrange = _main_y_range(main_df, main_signal_col)
 
-    main_color = "black" if main_signal_label == "Pressure" else "green"
+    main_color = _main_signal_color(main_signal_label)
     ax1.plot(
         main_df["TimeSinceReference"] / 60,
         main_df[main_signal_col],
@@ -341,15 +383,11 @@ def create_static_plot(
     ax1.set_ylabel(main_signal_label, color=main_color)
     ax1.set_ylim(ymin, ymax)
 
-    if not activity_df.empty:
-        act_binned = activity_df.copy()
-        act_binned["Bin"] = (act_binned["TimeSinceReference"] // 60).astype(int)
-        activity_bars = act_binned.groupby("Bin")["Activity"].mean().reset_index()
-
-        scale = yrange * 0.3
+    if _has_signal(activity_df, "Activity"):
+        activity_bins, activity_heights = _scaled_activity_bars(activity_df, yrange)
         ax1.bar(
-            activity_bars["Bin"],  # minutes
-            (activity_bars["Activity"] / activity_bars["Activity"].max()) * scale,
+            activity_bins,  # minutes
+            activity_heights,
             bottom=ymin,
             color="purple",
             alpha=0.5,
@@ -358,7 +396,7 @@ def create_static_plot(
             zorder=0,
         )
 
-    if not temp_df.empty:
+    if _has_signal(temp_df, "Temp"):
         ax2 = ax1.twinx()
         ax2.plot(
             temp_df["TimeSinceReference"] / 60,
@@ -369,8 +407,7 @@ def create_static_plot(
         ax2.set_ylabel("Temperature", color="red")
 
     if peak_times:
-        peak_series = main_df.set_index("TimeSinceReference")[main_signal_col]
-        peak_vals = peak_series.reindex(pd.Index(peak_times)).dropna()
+        peak_vals = _values_at_times(main_df, main_signal_col, peak_times)
         ax1.scatter(
             peak_vals.index / 60,
             peak_vals.values,
@@ -381,8 +418,7 @@ def create_static_plot(
         )
 
     if pre_peak_times:
-        pre_series = main_df.set_index("TimeSinceReference")[main_signal_col]
-        pre_vals = pre_series.reindex(pd.Index(pre_peak_times)).dropna()
+        pre_vals = _values_at_times(main_df, main_signal_col, pre_peak_times)
         ax1.scatter(
             pre_vals.index / 60,
             pre_vals.values,
@@ -392,21 +428,8 @@ def create_static_plot(
             label="Pre-Peaks",
         )
 
-    if (
-        atm_pressure_data is not None
-        and not atm_pressure_data.empty
-        and "AtmPressure" in atm_pressure_data.columns
-    ):
-        atm_filtered = atm_pressure_data[
-            (
-                atm_pressure_data["TimeSinceReference"]
-                >= main_df["TimeSinceReference"].min()
-            )
-            & (
-                atm_pressure_data["TimeSinceReference"]
-                <= main_df["TimeSinceReference"].max()
-            )
-        ]
+    atm_filtered = _atm_within_main_range(atm_pressure_data, main_df)
+    if atm_filtered is not None:
         ax3 = ax1.twinx()
         ax3.spines["right"].set_position(("axes", 1.12))
         ax3.plot(
@@ -428,15 +451,6 @@ def create_static_plot(
     ax1.grid(True)
     fig.savefig(save_path, format="svg", bbox_inches="tight")
     plt.close(fig)
-
-
-def filter_df_by_time(
-    df: pd.DataFrame,
-    start: float,
-    end: float,
-) -> pd.DataFrame:
-    """Filter a dataframe to rows where TimeSinceReference lies within [start, end]."""
-    return df[(df["TimeSinceReference"] >= start) & (df["TimeSinceReference"] <= end)]
 
 
 def filter_times_to_range(

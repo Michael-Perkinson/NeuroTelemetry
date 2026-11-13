@@ -11,6 +11,21 @@ from src.core.respiratory.respiratory_metrics import (
 )
 
 
+def make_window_key(start_time: float, end_time: float) -> str:
+    """Key shared by per-window peak results, periods, and metrics."""
+    return f"{start_time}-{end_time}"
+
+
+def period_within_window(
+    window_start: float, window_end: float, period_start: float, period_end: float
+) -> bool:
+    """Whether both period bounds lie inside the inclusive window bounds."""
+    return (
+        window_start <= period_start <= window_end
+        and window_start <= period_end <= window_end
+    )
+
+
 def find_valid_periods(
     results: dict[
         str,
@@ -46,7 +61,7 @@ def find_valid_periods(
     window_periods: dict[str, list[dict[str, Any]]] = {}
 
     for window_start_time, window_end_time in time_windows:
-        window_key = f"{window_start_time}-{window_end_time}"
+        window_key = make_window_key(window_start_time, window_end_time)
         window_results = results.get(window_key, [])
         if not window_results:
             log_info(f"No results found for time window {window_key}. Skipping.")
@@ -77,10 +92,11 @@ def find_valid_periods(
                 continue
 
             for i, (period_start_time, period_end_time) in enumerate(valid_periods):
-                # Ensure period fully within this window
-                if not (
-                    window_start_time <= period_start_time <= window_end_time
-                    and window_start_time <= period_end_time <= window_end_time
+                if not period_within_window(
+                    window_start_time,
+                    window_end_time,
+                    period_start_time,
+                    period_end_time,
                 ):
                     continue
 
@@ -95,14 +111,12 @@ def find_valid_periods(
                 # Extract series
                 period_peak_times = peak_times[peak_mask]
                 period_trough_times = pre_peak_times[trough_mask]
-                period_peaks = peaks[peak_mask]
                 period_peak_indices = peaks[peak_mask]
                 period_trough_indices = pre_peak_indices[trough_mask]
 
                 # Align lengths (same logic as original)
                 if len(period_peak_times) > len(period_trough_times):
                     period_peak_times = period_peak_times[1:]
-                    period_peaks = period_peaks[1:]
                     period_peak_indices = period_peak_indices[1:]
                 elif len(period_trough_times) > len(period_peak_times):
                     period_trough_times = period_trough_times[:-1]
@@ -157,13 +171,16 @@ def compute_respiratory_metrics_for_periods(
 
     all_metrics: dict[str, dict[str, Any]] = {}
 
+    temp_frame = temp_data if temp_data is not None else pd.DataFrame()
+    activity_frame = activity_data if activity_data is not None else pd.DataFrame()
+
     # For global summary
     all_peak_series: list[pd.Series] = []
     all_trough_series: list[pd.Series] = []
 
     # Per-window loop in canonical order of time_windows
     for window_start_time, window_end_time in time_windows:
-        window_key = f"{window_start_time}-{window_end_time}"
+        window_key = make_window_key(window_start_time, window_end_time)
         periods = window_periods.get(window_key, [])
         if not periods:
             log_info(f"No valid periods stored for time window {window_key}. Skipping.")
@@ -187,8 +204,8 @@ def compute_respiratory_metrics_for_periods(
                 period_peak_times,
                 period_trough_times,
                 pressure_data,
-                temp_data if temp_data is not None else pd.DataFrame(),
-                activity_data if activity_data is not None else pd.DataFrame(),
+                temp_frame,
+                activity_frame,
             )
 
             summary_metrics = calculate_valid_period_metrics(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -25,6 +26,51 @@ class TestExportData(unittest.TestCase):
         ):
             export_data_to_excel([], {}, Path("unused"))
 
+    def test_export_data_to_excel_places_atmospheric_pressure_blocks(self) -> None:
+        from openpyxl import load_workbook
+
+        overall = pd.DataFrame({"Mean": [1.5, 2.5]})
+        binned = pd.DataFrame({"Bin": [0, 1, 2], "Mean": [1.0, 2.0, 3.0]})
+        cases = {
+            "both": (overall, binned, [(1, "Overall Session"), (6, "Binned")]),
+            "overall_only": (overall, None, [(1, "Overall Session")]),
+            "binned_only": (pd.DataFrame(), binned, [(1, "Binned")]),
+        }
+        for name, (overall_df, binned_df, titles) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp) / "Rec_PressureAnalysis"
+                folder.mkdir()
+                export_data_to_excel(
+                    [],
+                    {},
+                    folder,
+                    session_overall_df=overall_df,
+                    session_binned_df=binned_df,
+                )
+                (xlsx,) = folder.glob("*.xlsx")
+                sheet = load_workbook(xlsx)["Atmospheric Pressure"]
+                column_a = {
+                    row: sheet.cell(row=row, column=1).value
+                    for row in range(1, sheet.max_row + 1)
+                }
+                for row, title in titles:
+                    self.assertEqual(column_a[row], title)
+                    self.assertIn(column_a[row + 1], {"Mean", "Bin"})
+                self.assertEqual(
+                    sum(
+                        value in {"Overall Session", "Binned"}
+                        for value in column_a.values()
+                    ),
+                    len(titles),
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "Rec_PressureAnalysis"
+            folder.mkdir()
+            export_data_to_excel([], {}, folder)
+            (xlsx,) = folder.glob("*.xlsx")
+            self.assertNotIn("Atmospheric Pressure", load_workbook(xlsx).sheetnames)
+
     def test_summarize_peak_counts_per_window_counts_peaks_in_valid_periods(
         self,
     ) -> None:
@@ -39,6 +85,35 @@ class TestExportData(unittest.TestCase):
         self.assertEqual(summary[1]["Description"], "Valid Period")
         self.assertEqual(summary[1]["Number of Peaks"], 3)
         self.assertEqual(summary[1]["Peaks per Minute"], 45.0)
+
+    def test_summarize_peak_counts_preserves_inclusive_unsorted_peak_bounds(
+        self,
+    ) -> None:
+        summary = summarize_peak_counts_per_window(
+            valid_peak_times_all=[3.0, float("nan"), 1.0, 2.0],
+            updated_valid_periods=[(1.0, 3.0)],
+            time_windows=[(0.0, 4.0)],
+        )
+
+        self.assertEqual(summary[1]["Number of Peaks"], 3)
+
+    def test_summarize_peak_counts_keeps_inverted_periods_empty(self) -> None:
+        summary = summarize_peak_counts_per_window(
+            valid_peak_times_all=[6.0, 7.0],
+            updated_valid_periods=[(8.0, 5.0)],
+            time_windows=[(0.0, 10.0)],
+        )
+
+        self.assertEqual(summary[1]["Number of Peaks"], 0)
+
+    def test_summarize_peak_counts_ignores_infinite_peaks(self) -> None:
+        summary = summarize_peak_counts_per_window(
+            valid_peak_times_all=[1.0, float("inf"), float("-inf")],
+            updated_valid_periods=[(0.0, 2.0)],
+            time_windows=[(0.0, 2.0)],
+        )
+
+        self.assertEqual(summary[1]["Number of Peaks"], 1)
 
     def test_insert_blank_rows_separates_group_changes(self) -> None:
         first = pd.DataFrame({"Period": ["A"], "Value": [1]})

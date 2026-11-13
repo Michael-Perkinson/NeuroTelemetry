@@ -1,13 +1,14 @@
 import re
-from copy import deepcopy
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal, NotRequired, Required, TypedDict, cast
 
 import numpy as np
 import pandas as pd
 from scipy.signal import savgol_filter
 
 from src.core.ingestion.data_file_parser import detect_skip_rows
+from src.core.ingestion.event_file_parser import BehaviourInstance
 from src.core.logger import log_info, log_warning
 from src.core.respiratory.signal_processing import (
     butter_highpass_filter,
@@ -15,8 +16,29 @@ from src.core.respiratory.signal_processing import (
     compute_first_derivative,
 )
 
+ALIGNMENT_TIME_FORMAT = "%d/%m/%Y %I:%M:%S %p"
+INTERPOLATED_CHANNELS = ("Temp", "Activity")
+SIGNAL_CHANNELS = ("Pressure", "Temp", "Activity")
+MASTER_RATE_PRIORITY = SIGNAL_CHANNELS
+FIRST_VALID_CHANNELS = SIGNAL_CHANNELS
 PRESSURE_COVERAGE_MAX_GAP_SECONDS = 1.0
 PRESSURE_FILTER_EDGE_MARGIN_SECONDS = 1.0
+
+
+class ProcessedTelemetry(TypedDict, total=False):
+    """Runtime keys returned by :func:`process_telemetry_to_aligned_frame`."""
+
+    Pressure: pd.DataFrame
+    Temp: pd.DataFrame
+    Activity: pd.DataFrame
+    AtmPressure: pd.DataFrame
+    Behaviours: NotRequired[dict[str, list[BehaviourInstance]]]
+    ReferenceTimestamp: Required[datetime]
+    FirstValidTimestamp: Required[datetime]
+    PressureCoverageIntervals: Required[list[tuple[float, float]]]
+    PressureAnalyzableIntervals: Required[list[tuple[float, float]]]
+    PressureCoverageMaxGapSeconds: Required[float]
+    PressureFilterEdgeMarginSeconds: Required[float]
 
 
 def _to_datetime_with_ms(
@@ -52,7 +74,12 @@ def _to_datetime_with_ms(
     # Case 3: reconstruct sub-second positions while preserving visible jumps.
     fmt0 = "%d/%m/%Y %I:%M:%S %p" if dayfirst else "%m/%d/%Y %I:%M:%S %p"
     parsed_seconds = pd.to_datetime(s, format=fmt0, errors="raise")
-    step_us = int(round(1_000_000 / sample_rate_hz))
+    try:
+        step_us = int(round(1_000_000 / sample_rate_hz))
+    except (TypeError, ValueError, ZeroDivisionError) as exc:
+        raise ValueError(
+            f"Invalid sample rate for timestamp reconstruction: {sample_rate_hz!r}"
+        ) from exc
     if parsed_seconds.nunique() == 1:
         return pd.date_range(
             start=parsed_seconds.iloc[0], periods=len(s), freq=f"{step_us}us"
@@ -79,9 +106,12 @@ def _decide_dayfirst_from_reference(
     if not match:
         return False  # fallback: assume month/day
 
-    first_number = int(match.group(1))
-    second_number = int(match.group(2))
-    year = int(match.group(3))
+    try:
+        first_number = int(match.group(1))
+        second_number = int(match.group(2))
+        year = int(match.group(3))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid date components in {ts_str!r}") from exc
 
     # Case 1: Direct match to reference date
     if (first_number, second_number) == (
@@ -132,7 +162,7 @@ def split_data(data: pd.DataFrame, skip_rows: int) -> tuple[pd.DataFrame, pd.Dat
     """
     data = data[0].str.split(",", expand=True)
     meta_data = data.iloc[:skip_rows]
-    all_numerical_data = data.iloc[skip_rows:].copy().reset_index(drop=True)
+    all_numerical_data = data.iloc[skip_rows:].reset_index(drop=True)
 
     return meta_data, all_numerical_data
 
@@ -183,9 +213,7 @@ def label_numerical_columns_from_metadata(
 
     # Reorder columns: DateTime first, then Pressure, Temp, Activity
     available_signals = [
-        sig
-        for sig in ["Pressure", "Temp", "Activity", "AtmPressure"]
-        if sig in column_order
+        sig for sig in (*SIGNAL_CHANNELS, "AtmPressure") if sig in column_order
     ]
     new_order = [0] + [column_order[sig] for sig in available_signals]
     all_numerical_data = all_numerical_data.iloc[:, new_order]
@@ -206,7 +234,10 @@ def label_numerical_columns_from_metadata(
             raise ValueError(f"Unexpected rate format in metadata: {rate_str!r}")
 
         parts = rate_str.split(":")
-        rate_value = float(parts[1].strip())
+        try:
+            rate_value = float(parts[1].strip())
+        except (IndexError, TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid sample rate for {sig!r}: {rate_str!r}") from exc
 
         # Validate that sample rates are positive (fail fast at parsing, not at use)
         if rate_value <= 0:
@@ -223,12 +254,19 @@ def label_numerical_columns_from_metadata(
 
 def process_telemetry_to_aligned_frame(
     data: pd.DataFrame,
-    behaviour_data: dict[str, list[tuple[int, float, float, float]]] | None,
+    behaviour_data: dict[str, list[BehaviourInstance]] | None,
     alignment_date_time: str,
     *,
     timeline_origin: Literal["first_valid", "alignment"] = "first_valid",
-) -> dict[str, Any]:
-    """Parse telemetry and express it on the requested timeline."""
+) -> ProcessedTelemetry:
+    """Parse telemetry and express it on the requested timeline.
+
+    The default ``first_valid`` origin is retained for compatibility. Production
+    controllers pass ``alignment`` explicitly; diagnostic callers may opt into
+    the legacy first-valid timeline.
+    """
+    if data.empty:
+        raise ValueError("Telemetry data is empty or has no columns.")
     if timeline_origin not in {"first_valid", "alignment"}:
         raise ValueError("timeline_origin must be 'first_valid' or 'alignment'.")
 
@@ -240,6 +278,8 @@ def process_telemetry_to_aligned_frame(
     all_numerical_data, sample_rates = label_numerical_columns_from_metadata(
         meta_data, all_numerical_data
     )
+    if all_numerical_data.empty or "DateTime" not in all_numerical_data.columns:
+        raise ValueError("Telemetry data contains no timestamped data rows.")
 
     numerical_data = parse_numerical_values_with_timestamps(
         all_numerical_data, align_ref, sample_rates
@@ -255,7 +295,7 @@ def process_telemetry_to_aligned_frame(
 
     # master timebase
     numerical_data["TimeSinceReference"] = (
-        pd.to_datetime(numerical_data["DateTime"]) - pd.Timestamp(timeline_ref)
+        numerical_data["DateTime"] - pd.Timestamp(timeline_ref)
     ).dt.total_seconds()
 
     pressure_coverage = continuous_signal_coverage(
@@ -269,7 +309,9 @@ def process_telemetry_to_aligned_frame(
     )
 
     # build once, after finalised timeline
-    processed_data: dict[str, Any] = build_output_frames(numerical_data, sample_rates)
+    processed_data = cast(
+        ProcessedTelemetry, build_output_frames(numerical_data, sample_rates)
+    )
 
     if behaviour_data is not None:
         behaviour_offset = (align_ref - timeline_ref).total_seconds()
@@ -299,25 +341,36 @@ def continuous_signal_coverage(
     if signal_name not in numerical_data or "TimeSinceReference" not in numerical_data:
         return []
 
-    signal = pd.to_numeric(numerical_data[signal_name], errors="coerce")
-    times = pd.to_numeric(numerical_data["TimeSinceReference"], errors="coerce")
-    valid_times = (
-        times[signal.notna() & times.notna()].drop_duplicates().sort_values().tolist()
+    signal = cast(
+        pd.Series, pd.to_numeric(numerical_data[signal_name], errors="coerce")
     )
-    if not valid_times:
+    times = cast(
+        pd.Series, pd.to_numeric(numerical_data["TimeSinceReference"], errors="coerce")
+    )
+    valid_times_array = (
+        times[signal.notna() & times.notna()]
+        .drop_duplicates()
+        .sort_values()
+        .to_numpy(dtype=float)
+    )
+    if valid_times_array.size == 0:
         return []
 
-    intervals: list[tuple[float, float]] = []
-    interval_start = float(valid_times[0])
-    previous = interval_start
-    for raw_time in valid_times[1:]:
-        current = float(raw_time)
-        if current - previous > max_gap_seconds:
-            intervals.append((interval_start, previous))
-            interval_start = current
-        previous = current
-    intervals.append((interval_start, previous))
-    return intervals
+    break_indices = np.flatnonzero(np.diff(valid_times_array) > max_gap_seconds)
+    interval_starts = valid_times_array[np.r_[0, break_indices + 1]]
+    interval_ends = valid_times_array[np.r_[break_indices, len(valid_times_array) - 1]]
+    return [
+        _coerce_interval(start, end)
+        for start, end in zip(interval_starts, interval_ends, strict=True)
+    ]
+
+
+def _coerce_interval(start: object, end: object) -> tuple[float, float]:
+    """Convert a numeric interval pair while preserving a clear parse error."""
+    try:
+        return float(cast(float, start)), float(cast(float, end))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid coverage interval: {start!r}, {end!r}") from exc
 
 
 def trim_coverage_intervals(
@@ -335,7 +388,7 @@ def trim_coverage_intervals(
 
 def parse_reference_timestamp(reference_date_time: str) -> datetime:
     """Parse a day-first external alignment timestamp."""
-    return datetime.strptime(reference_date_time, "%d/%m/%Y %I:%M:%S %p")
+    return datetime.strptime(reference_date_time, ALIGNMENT_TIME_FORMAT)
 
 
 def build_output_frames(
@@ -348,13 +401,13 @@ def build_output_frames(
         prate = sample_rates["Pressure"]
         processed["Pressure"] = preprocess_pressure_data(pressure_df, prate)
         time_axis = processed["Pressure"]["TimeSinceReference"]
-        for signal in ["Temp", "Activity"]:
+        for signal in INTERPOLATED_CHANNELS:
             if signal in numerical_data:
                 processed[signal] = safe_interpolate(numerical_data, time_axis, signal)
     else:
         optional_signals = [
             signal
-            for signal in ("Temp", "Activity")
+            for signal in INTERPOLATED_CHANNELS
             if signal in numerical_data and numerical_data[signal].notna().any()
         ]
         if not optional_signals:
@@ -369,12 +422,17 @@ def build_output_frames(
     if "AtmPressure" in numerical_data:
         atm_rate = sample_rates.get("AtmPressure", 1.0)
         period = 1.0 / atm_rate
-        atm_df = numerical_data[["TimeSinceReference", "AtmPressure"]].copy()
-        atm_df["_bin"] = (atm_df["TimeSinceReference"] / period).round()
-        atm_df = atm_df.drop_duplicates(subset="_bin").drop(columns="_bin")
-        processed["AtmPressure"] = atm_df.reset_index(drop=True)
+        atm_period = (numerical_data["TimeSinceReference"] / period).round()
+        first_in_period = ~atm_period.duplicated()
+        processed["AtmPressure"] = numerical_data.loc[
+            first_in_period, ["TimeSinceReference", "AtmPressure"]
+        ].reset_index(drop=True)
 
     return processed
+
+
+def _empty_signal_frame(signal_name: str) -> pd.DataFrame:
+    return pd.DataFrame(columns=["TimeSinceReference", signal_name])
 
 
 def safe_interpolate(
@@ -387,11 +445,11 @@ def safe_interpolate(
     Returns a DataFrame with TimeSinceReference and the interpolated signal.
     """
     if source_df.empty or signal_name not in source_df.columns:
-        return pd.DataFrame(columns=["TimeSinceReference", signal_name])
+        return _empty_signal_frame(signal_name)
 
-    clean_df = source_df[["TimeSinceReference", signal_name]].dropna().copy()
+    clean_df = source_df[["TimeSinceReference", signal_name]].dropna()
     if clean_df.empty:
-        return pd.DataFrame(columns=["TimeSinceReference", signal_name])
+        return _empty_signal_frame(signal_name)
 
     interp_vals = np.interp(
         time_axis,
@@ -420,15 +478,10 @@ def parse_numerical_values_with_timestamps(
     first_str = str(numerical_data["DateTime"].iloc[0])
     dayfirst = _decide_dayfirst_from_reference(first_str, reference_timestamp)
 
-    # Pick master rate (prefer Pressure > Temp > Activity)
-    if "Pressure" in sample_rates:
-        master_rate = sample_rates["Pressure"]
-    elif "Temp" in sample_rates:
-        master_rate = sample_rates["Temp"]
-    elif "Activity" in sample_rates:
-        master_rate = sample_rates["Activity"]
-    else:
-        master_rate = 1.0  # fallback
+    # Pick master rate using the pressure/temperature/activity priority.
+    master_rate = next(
+        (sample_rates[ch] for ch in MASTER_RATE_PRIORITY if ch in sample_rates), 1.0
+    )
 
     # Parse timestamps with ms reconstruction if needed
     numerical_data["DateTime"] = _to_datetime_with_ms(
@@ -497,7 +550,7 @@ def align_and_clean_datetime(
     # Find the earliest first_valid_index across all present signals.
     # This ensures we don't lose data from signals that start earlier than others.
     first_valid_indices: list[int] = []
-    for sig_col in ["Pressure", "Temp", "Activity"]:
+    for sig_col in FIRST_VALID_CHANNELS:
         if sig_col in numerical_data.columns and numerical_data[sig_col].notna().any():
             idx = numerical_data[sig_col].first_valid_index()
             if idx is not None:
@@ -588,27 +641,22 @@ def preprocess_pressure_data(
 
 
 def adjust_behaviours(
-    behaviour_data: dict[str, list[tuple[int, float, float, float]]],
+    behaviour_data: dict[str, list[BehaviourInstance]],
     total_time_diff: float,
-) -> dict[str, list[tuple[int, float, float, float]]]:
+) -> dict[str, list[BehaviourInstance]]:
     """
     Shift start and end times of behaviour instances by a given offset.
 
     Negative times are retained so downstream coverage checks can distinguish
     partially covered and unavailable behavior windows.
     """
-    behaviour_data = deepcopy(behaviour_data)
-    for behaviour, instances in behaviour_data.items():
-        adjusted_instances: list[tuple[int, float, float, float]] = []
-        for instance_number, start_time, end_time, duration in instances:
-            adjusted_start_time = start_time + total_time_diff
-            adjusted_end_time = end_time + total_time_diff
-            adjusted_instances.append(
-                (instance_number, adjusted_start_time, adjusted_end_time, duration)
-            )
-
-        behaviour_data[behaviour] = adjusted_instances
-    return behaviour_data
+    return {
+        behaviour: [
+            (instance, start + total_time_diff, end + total_time_diff, duration)
+            for instance, start, end, duration in instances
+        ]
+        for behaviour, instances in behaviour_data.items()
+    }
 
 
 def prepare_raw_data(
@@ -625,33 +673,36 @@ def prepare_raw_data(
     df_raw["TimeRel"] = photometry_df["TimeSinceReference"] - injection_sec
     df_raw["dFoF_465"] = photometry_df["dFoF_465"]
 
-    if temp_data is not None and not temp_data.empty:
-        df_raw["Temp"] = np.interp(
-            df_raw["TimeRel"],
-            temp_data["TimeSinceReference"] - injection_sec,
-            temp_data["Temp"],
-            left=np.nan,
-            right=np.nan,
-        )
-
-    if activity_data is not None and not activity_data.empty:
-        df_raw["Activity"] = np.interp(
-            df_raw["TimeRel"],
-            activity_data["TimeSinceReference"] - injection_sec,
-            activity_data["Activity"],
-            left=np.nan,
-            right=np.nan,
-        )
+    for signal, signal_data in (("Temp", temp_data), ("Activity", activity_data)):
+        if (
+            signal_data is not None
+            and not signal_data.empty
+            and {"TimeSinceReference", signal}.issubset(signal_data.columns)
+        ):
+            df_raw[signal] = np.interp(
+                df_raw["TimeRel"],
+                signal_data["TimeSinceReference"] - injection_sec,
+                signal_data[signal],
+                left=np.nan,
+                right=np.nan,
+            )
 
     return df_raw
 
 
-def require_signal_frame(data: dict[str, Any], key: str) -> pd.DataFrame:
-    """Return the named signal dataframe, or an empty one if absent/empty.
+def require_signal_frame(data: Mapping[str, object], key: str) -> pd.DataFrame:
+    """Return a signal frame with a stable schema.
 
-    Raises if `key` is "Pressure", since pressure is the required primary signal.
+    Pressure is required and must contain data. Optional channels return an empty
+    two-column frame when absent, so plotting and binning can safely skip them.
     """
     df = data.get(key)
-    if key == "Pressure" and df is None:
+    if key == "Pressure" and (
+        not isinstance(df, pd.DataFrame)
+        or df.empty
+        or "TimeSinceReference" not in df.columns
+    ):
         raise ValueError("Pressure data is required but not found in processed data.")
-    return df if isinstance(df, pd.DataFrame) and not df.empty else pd.DataFrame()
+    if isinstance(df, pd.DataFrame) and not df.empty:
+        return df
+    return _empty_signal_frame(key)

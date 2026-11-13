@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from scipy.signal import welch
 from scipy.signal.windows import hamming
 
@@ -22,6 +23,7 @@ from src.core.respiratory.respiratory_psd_analysis import (
     _segment_drift_r2,
     _trim_period_ends,
     analyze_ttot_psd,
+    export_ttot_traces,
     plot_psd_results,
 )
 
@@ -87,6 +89,21 @@ def test_segment_drift_r2_handles_constant_signal_without_division_by_zero() -> 
     assert _segment_drift_r2(time_s, constant_values) == 0.0
 
 
+def test_analyze_ttot_psd_rejects_invalid_custom_settings(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="end trim"):
+        analyze_ttot_psd({}, tmp_path, end_trim_samples=-1)
+    with pytest.raises(ValueError, match="AUC band"):
+        analyze_ttot_psd({}, tmp_path, auc_band_hz=-0.1)
+    with pytest.raises(ValueError, match="comparison Welch window"):
+        analyze_ttot_psd({}, tmp_path, welch_windows=1, nfft=128)
+    with pytest.raises(ValueError, match="primary Welch window"):
+        analyze_ttot_psd({}, tmp_path, smooth_nperseg=300, nfft=200)
+    with pytest.raises(ValueError, match="overlap fraction"):
+        analyze_ttot_psd({}, tmp_path, overlap_fraction=1.0)
+    with pytest.raises(ValueError, match="resample rate"):
+        analyze_ttot_psd({}, tmp_path, resample_hz=float("nan"))
+
+
 def test_segments_shorter_than_configured_duration_are_discarded() -> None:
     assert (
         _get_segment_bounds(
@@ -110,6 +127,27 @@ def test_long_periods_split_into_contiguous_configured_segments() -> None:
         (DEFAULT_PSD_SEGMENT_SECONDS, 2 * DEFAULT_PSD_SEGMENT_SECONDS),
         (2 * DEFAULT_PSD_SEGMENT_SECONDS, 3 * DEFAULT_PSD_SEGMENT_SECONDS),
     ]
+
+
+def test_export_ttot_traces_preserves_period_indices(tmp_path: Path) -> None:
+    periods = [
+        {"peak_times": pd.Series([0.0, 1.0, 3.0])},
+        {"peak_times": pd.Series([10.0, 13.0, 17.0])},
+    ]
+
+    export_ttot_traces({"0.0-20.0": periods}, tmp_path)
+
+    exported = pd.read_csv(tmp_path / "Ttot_0.0_20.0.csv")
+    assert exported.columns.tolist() == [
+        "TimeOfBreath_s",
+        "Ttot_s",
+        "PeriodIndex",
+    ]
+    assert exported.to_dict("list") == {
+        "TimeOfBreath_s": [0.0, 1.0, 10.0, 13.0],
+        "Ttot_s": [1.0, 2.0, 3.0, 4.0],
+        "PeriodIndex": [1, 1, 2, 2],
+    }
 
 
 def test_build_ttot_trace_drops_invalid_and_nonmonotonic_peaks() -> None:
@@ -390,3 +428,97 @@ def test_empty_plot_overwrites_stale_summary_images(local_tmpdir: Path) -> None:
 
     assert png_path.read_bytes() != b"stale"
     assert svg_path.read_text(encoding="utf-8") != "stale"
+
+
+def test_analyze_ttot_psd_config_fields_and_order_are_stable(
+    local_tmpdir: Path,
+) -> None:
+    results = analyze_ttot_psd(
+        window_periods={"0.0-180.0": [_make_period(duration_s=180.0)]},
+        output_folder=local_tmpdir / "run_PressureAnalysis" / "PSD",
+        log=lambda _msg: None,
+    )
+
+    assert list(results["config"].items()) == [
+        ("Metric", "Ttot"),
+        ("AnalysisID", "run_PressureAnalysis"),
+        ("ResampleHz", 10.0),
+        ("SegmentDuration_s", 50.0),
+        ("EndTrimSamples", 10),
+        ("WelchSmoothNperseg", 100),
+        ("WelchComparisonDivisor", 3),
+        ("WelchComparisonNperseg", 167),
+        ("WelchComparisonNpersegFormula", "round(segment_points / divisor)"),
+        ("WelchOverlapFraction", 0.5),
+        ("WelchWindow", "hamming"),
+        ("WelchWindowSampling", "symmetric"),
+        ("NominalWelchResolution_Hz", 0.1),
+        ("MeanCentered", True),
+        ("Detrended", False),
+        ("NFFT", 2048),
+        ("AUCBandHz", 0.25),
+        ("AUCBandStatus", "Exploratory mouse adaptation"),
+    ]
+    assert list(results) == [
+        "config",
+        "segment_summary",
+        "per_segment_psd",
+        "comparison_per_segment_psd",
+        "per_window_psd",
+        "comparison_per_window_psd",
+        "pooled_psd",
+        "resampled_traces",
+        "per_window_metrics",
+        "window_metrics",
+        "rejection_log",
+    ]
+
+
+def test_analyze_ttot_psd_log_messages_are_stable(local_tmpdir: Path) -> None:
+    messages: list[str] = []
+    output_folder = local_tmpdir / "PSD"
+
+    analyze_ttot_psd(
+        window_periods={
+            "0.0-180.0": [_make_period(duration_s=180.0), _make_period(20.0)],
+            "empty": [],
+        },
+        output_folder=output_folder,
+        log=messages.append,
+    )
+
+    assert messages == [
+        "WARNING — fmax at DC or near Nyquist for: 0.0-180.0: 0.0000 Hz. "
+        "Check PSD curve manually.",
+        "Ttot PSD: 1 periods/segments rejected — see ttot_psd_rejected.csv",
+        "Ttot PSD: 3 / 3 candidate 50s segments used.",
+        f"Ttot PSD workbook saved: {output_folder / 'ttot_psd_summary.xlsx'}",
+    ]
+
+
+def test_plot_psd_results_writes_and_logs_summary_images(local_tmpdir: Path) -> None:
+    results = analyze_ttot_psd(
+        window_periods={"0.0-180.0": [_make_period(duration_s=180.0)]},
+        output_folder=local_tmpdir / "PSD",
+        log=lambda _msg: None,
+    )
+    messages: list[str] = []
+    output_folder = local_tmpdir / "plots"
+
+    plot_psd_results(results, output_folder, log=messages.append)
+    plot_psd_results(
+        {"per_window_psd": pd.DataFrame(), "per_window_metrics": {}},
+        local_tmpdir / "empty_plots",
+        log=messages.append,
+    )
+
+    png = output_folder / "ttot_psd_summary.png"
+    svg = output_folder / "ttot_psd_summary.svg"
+    assert messages == [
+        f"Ttot PSD summary plot saved: {png}",
+        f"Ttot PSD summary plot saved: {svg}",
+        "Ttot PSD plot contains no valid per-window PSD results.",
+    ]
+    assert png.stat().st_size > 0
+    assert "fmax per window" in svg.read_text(encoding="utf-8")
+    assert (local_tmpdir / "empty_plots" / "ttot_psd_summary.svg").exists()

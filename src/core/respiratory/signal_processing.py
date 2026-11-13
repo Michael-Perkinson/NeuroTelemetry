@@ -1,5 +1,5 @@
 import math
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -17,6 +17,27 @@ def calculate_dynamic_bins(
     return min(array_length, bins)
 
 
+def _butter_filter(
+    data: np.ndarray,
+    cutoff_hz: float,
+    fs: float,
+    btype: Literal["low", "high"],
+    order: int,
+) -> np.ndarray:
+    """Apply a one-dimensional Butterworth filter of the requested type."""
+    nyquist = 0.5 * fs
+    normal_cutoff = cutoff_hz / nyquist
+
+    # butter() returns tuple[ndarray, ndarray], but type hints are incomplete
+    b, a = cast(
+        tuple[np.ndarray, np.ndarray],
+        butter(order, normal_cutoff, btype=btype, analog=False),
+    )
+
+    # filtfilt() returns an ndarray but is typed as Any
+    return cast(np.ndarray, filtfilt(b, a, data))
+
+
 def butter_lowpass_filter(
     data: np.ndarray,
     cutoff_hz: float,
@@ -24,19 +45,7 @@ def butter_lowpass_filter(
     order: int = 3,
 ) -> np.ndarray:
     """Apply a low-pass Butterworth filter to 1D data."""
-    nyquist = 0.5 * fs
-    normal_cutoff = cutoff_hz / nyquist
-
-    # butter() returns tuple[ndarray, ndarray], but type hints are incomplete
-    b, a = cast(
-        tuple[np.ndarray, np.ndarray],
-        butter(order, normal_cutoff, btype="low", analog=False),
-    )
-
-    # filtfilt() returns an ndarray but is typed as Any
-    filtered = cast(np.ndarray, filtfilt(b, a, data))
-
-    return filtered
+    return _butter_filter(data, cutoff_hz, fs, "low", order)
 
 
 def butter_highpass_filter(
@@ -46,19 +55,7 @@ def butter_highpass_filter(
     order: int = 3,
 ) -> np.ndarray:
     """Apply a high-pass Butterworth filter to 1D data."""
-    nyquist = 0.5 * fs
-    normal_cutoff = cutoff_hz / nyquist
-
-    # butter() returns tuple[ndarray, ndarray], but type hints are incomplete
-    b, a = cast(
-        tuple[np.ndarray, np.ndarray],
-        butter(order, normal_cutoff, btype="high", analog=False),
-    )
-
-    # filtfilt() returns an ndarray but is typed as Any
-    filtered = cast(np.ndarray, filtfilt(b, a, data))
-
-    return filtered
+    return _butter_filter(data, cutoff_hz, fs, "high", order)
 
 
 def compute_first_derivative(signal: np.ndarray, fs: float) -> np.ndarray:
@@ -81,6 +78,17 @@ def get_time_bounds(pressure_data: pd.DataFrame) -> tuple[float, float]:
     min_time = pressure_data["TimeSinceReference"].min()
     max_time = pressure_data["TimeSinceReference"].max()
     return min_time, max_time
+
+
+def filter_df_by_time(
+    df: pd.DataFrame,
+    start: float,
+    end: float,
+) -> pd.DataFrame:
+    """Filter a dataframe to rows where TimeSinceReference lies within [start, end]."""
+    if df.empty or "TimeSinceReference" not in df.columns:
+        return df.copy()
+    return df[(df["TimeSinceReference"] >= start) & (df["TimeSinceReference"] <= end)]
 
 
 def compute_time_window(

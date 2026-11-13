@@ -66,6 +66,20 @@ class TestPhotometryPeaks(unittest.TestCase):
         )
         self.assertTrue(binned.empty)
 
+    def test_bin_peaks_handles_missing_peak_interval_column(self) -> None:
+        per_peak = pd.DataFrame(
+            {
+                "PeakTime": [0.0, 1.0],
+                "Amplitude": [1.0, 2.0],
+                "Width": [2.0, 3.0],
+            }
+        )
+
+        binned = bin_peaks(per_peak, np.array([0.0, 60.0]), injection_sec=0.0)
+
+        self.assertEqual(int(binned.loc[0, "PeakCount"]), 2)
+        self.assertTrue(np.isnan(binned.loc[0, "MeanISI"]))
+
     def test_bin_peaks_counts_peaks_and_rates_per_bin(self) -> None:
         per_peak = pd.DataFrame(
             {
@@ -83,6 +97,41 @@ class TestPhotometryPeaks(unittest.TestCase):
         self.assertEqual(binned["PeaksPerMinute"].tolist(), [4.0, 2.0])
         self.assertAlmostEqual(float(binned.loc[0, "MeanAmp"]), 2.0)
         self.assertAlmostEqual(float(binned.loc[0, "MeanWidth"]), 3.0)
+
+
+class TestBinPeaksCharacterization(unittest.TestCase):
+    def test_bin_peaks_sem_nan_handling_and_within_bin_intervals(self) -> None:
+        per_peak = pd.DataFrame(
+            {
+                "PeakTime": [5.0, 15.0, 25.0, 65.0],
+                "Amplitude": [1.0, np.nan, 4.0, 2.0],
+                "PeakInterval": [10.0, 10.0, 40.0, np.nan],
+                "PeakCount": [1, 2, 3, 4],
+                "Width": [0.5, 1.5, 2.5, 3.5],
+            }
+        )
+
+        binned = bin_peaks(per_peak, np.array([0, 60, 120, 180]), injection_sec=0.0)
+
+        expected = pd.DataFrame(
+            {
+                "BinStart": [0, 60, 120],
+                "BinEnd": [60, 120, 180],
+                "PeakCount": [3, 1, 0],
+                "PeaksPerMinute": [3.0, 1.0, 0.0],
+                "MeanAmp": [2.5, 2.0, np.nan],
+                "SEMAmp": [np.std([1.0, 4.0], ddof=1) / np.sqrt(2), np.nan, np.nan],
+                "MeanWidth": [1.5, 3.5, np.nan],
+                "SEMWidth": [
+                    np.std([0.5, 1.5, 2.5], ddof=1) / np.sqrt(3),
+                    np.nan,
+                    np.nan,
+                ],
+                "MeanISI": [10.0, np.nan, np.nan],
+                "SEMISI": [0.0, np.nan, np.nan],
+            }
+        )
+        pd.testing.assert_frame_equal(binned, expected, check_exact=True)
 
 
 if __name__ == "__main__":

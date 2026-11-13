@@ -93,5 +93,46 @@ class TestPhotometryMetrics(unittest.TestCase):
         self.assertTrue(np.isnan(combined.loc[0, "Act_Mean"]))
 
 
+class TestPhotometryMetricsCharacterization(unittest.TestCase):
+    def test_trim_to_window_keeps_labels_and_drops_nan_times(self) -> None:
+        df = pd.DataFrame(
+            {"TimeSinceReference": [3.0, np.nan, 1.0, 2.0], "Temp": [4, 5, 6, 7]},
+            index=[10, 11, 12, 13],
+        )
+
+        trimmed = trim_to_window(df, 1.0, 2.0)
+
+        assert trimmed is not None
+        pd.testing.assert_frame_equal(trimmed, df.loc[[12, 13]])
+        self.assertIsNot(trimmed, df)
+
+    def test_trim_to_window_copies_frames_it_cannot_filter(self) -> None:
+        for df in (pd.DataFrame(), pd.DataFrame({"Temp": [1.0]})):
+            trimmed = trim_to_window(df, 0.0, 1.0)
+            assert trimmed is not None
+            pd.testing.assert_frame_equal(trimmed, df)
+            self.assertIsNot(trimmed, df)
+
+    def test_bin_signal_ignores_nan_and_reports_nan_sem_for_single_value(self) -> None:
+        signal_df = pd.DataFrame(
+            {
+                "TimeSinceReference": [0.0, 10.0, 20.0, 70.0, 130.0],
+                "Temp": [1.0, np.nan, 4.0, 9.0, np.nan],
+            }
+        )
+
+        binned = bin_signal(signal_df, np.array([0, 60, 120, 180]), "Temp", 0.0)
+
+        expected = pd.DataFrame(
+            {
+                "BinStart": [0, 60, 120],
+                "BinEnd": [60, 120, 180],
+                "Mean": [2.5, 9.0, np.nan],
+                "SEM": [np.std([1.0, 4.0], ddof=1) / np.sqrt(2), np.nan, np.nan],
+            }
+        )
+        pd.testing.assert_frame_equal(binned, expected, check_exact=True)
+
+
 if __name__ == "__main__":
     unittest.main()

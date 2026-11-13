@@ -4,12 +4,53 @@ import numpy as np
 import pandas as pd
 
 from src.core.logger import log_warning
+from src.core.validation import require_positive_integer
+
+# Per-cycle metric keys returned by calculate_period_respiratory_metrics_raw.
+RAW_CYCLE_METRIC_KEYS = (
+    "T_I",
+    "T_E",
+    "T_TOT",
+    "Duty_Cycle",
+    "Drive",
+    "Pressure_Diff",
+    "Peak_to_Peak",
+    "Freq",
+)
+
+
+def _bin_mean_sem(
+    data: pd.DataFrame, column: str, bin_start: Any, bin_end: Any
+) -> tuple[float, float]:
+    """Return the mean and SEM of ``column`` for rows in ``[bin_start, bin_end)``."""
+    if not {"TimeSinceReference", column}.issubset(data.columns):
+        return np.nan, np.nan
+    times = data["TimeSinceReference"]
+    values = data.loc[(times >= bin_start) & (times < bin_end), column]
+    if values.empty:
+        return np.nan, np.nan
+    return values.mean(), values.std() / np.sqrt(values.count())
+
+
+def _rows_in_span(
+    data: pd.DataFrame, column: str, span_start: float, span_end: float
+) -> pd.DataFrame:
+    """Keep the time/value rows in ``[span_start, span_end)`` for per-bin stats.
+
+    Frames missing either column pass through so ``_bin_mean_sem`` still
+    reports NaN for them.
+    """
+    if not {"TimeSinceReference", column}.issubset(data.columns):
+        return data
+    times = data["TimeSinceReference"]
+    in_span = (times >= span_start) & (times < span_end)
+    return data.loc[in_span, ["TimeSinceReference", column]]
 
 
 def calculate_binned_period_metrics(
     period_start_time: float,
     period_end_time: float,
-    bin_size_sec: int,
+    bin_size_sec: int | float,
     peak_times: pd.Series,
     trough_times: pd.Series,
     pressure_data: pd.DataFrame,
@@ -21,6 +62,7 @@ def calculate_binned_period_metrics(
     Assumes peak_times and trough_times are pd.Series with indices that map
     to pressure_data rows.
     """
+    bin_size_sec = require_positive_integer(bin_size_sec, "bin_size_sec")
     bin_edges = np.arange(
         period_start_time, period_end_time + bin_size_sec, bin_size_sec
     )
@@ -29,10 +71,15 @@ def calculate_binned_period_metrics(
         bin_edges = bin_edges[:-1]
 
     binned_metrics: list[dict[str, Any]] = []
+    if len(bin_edges) > 1:
+        # Every bin lies inside the edge span, so slice long channels once.
+        span = float(bin_edges[0]), float(bin_edges[-1])
+        temp_data = _rows_in_span(temp_data, "Temp", *span)
+        activity_data = _rows_in_span(activity_data, "Activity", *span)
 
     for i in range(len(bin_edges) - 1):
-        bin_start = bin_edges[i]
-        bin_end = bin_edges[i + 1]
+        bin_start = float(bin_edges[i])
+        bin_end = float(bin_edges[i + 1])
 
         # Masks
         bin_peak_mask = (peak_times >= bin_start) & (peak_times < bin_end)
@@ -40,16 +87,6 @@ def calculate_binned_period_metrics(
 
         bin_peaks = peak_times[bin_peak_mask]
         bin_troughs = trough_times[bin_trough_mask]
-
-        bin_temp = temp_data[
-            (temp_data["TimeSinceReference"] >= bin_start)
-            & (temp_data["TimeSinceReference"] < bin_end)
-        ]
-
-        bin_activity = activity_data[
-            (activity_data["TimeSinceReference"] >= bin_start)
-            & (activity_data["TimeSinceReference"] < bin_end)
-        ]
 
         if len(bin_peaks) < 2 or len(bin_troughs) < 2:
             log_warning(f"Skipping bin {i + 1} due to insufficient peaks or troughs.")
@@ -59,28 +96,15 @@ def calculate_binned_period_metrics(
         bin_metrics = calculate_period_respiratory_metrics(
             bin_peaks, bin_peaks, bin_troughs, pressure_data
         )
-        bin_metrics["Bin_Start"] = float(bin_start)
-        bin_metrics["Bin_End"] = float(bin_end)
+        bin_metrics["Bin_Start"] = bin_start
+        bin_metrics["Bin_End"] = bin_end
 
-        # Temperature metrics
-        if not bin_temp.empty and "Temp" in bin_temp.columns:
-            bin_metrics["Mean_Temperature"] = bin_temp["Temp"].mean()
-            bin_metrics["SEM_Temperature"] = bin_temp["Temp"].std() / np.sqrt(
-                bin_temp["Temp"].count()
-            )
-        else:
-            bin_metrics["Mean_Temperature"] = np.nan
-            bin_metrics["SEM_Temperature"] = np.nan
-
-        # Activity metrics
-        if not bin_activity.empty and "Activity" in bin_activity.columns:
-            bin_metrics["Mean_Activity"] = bin_activity["Activity"].mean()
-            bin_metrics["SEM_Activity"] = bin_activity["Activity"].std() / np.sqrt(
-                bin_activity["Activity"].count()
-            )
-        else:
-            bin_metrics["Mean_Activity"] = np.nan
-            bin_metrics["SEM_Activity"] = np.nan
+        bin_metrics["Mean_Temperature"], bin_metrics["SEM_Temperature"] = _bin_mean_sem(
+            temp_data, "Temp", bin_start, bin_end
+        )
+        bin_metrics["Mean_Activity"], bin_metrics["SEM_Activity"] = _bin_mean_sem(
+            activity_data, "Activity", bin_start, bin_end
+        )
 
         binned_metrics.append(bin_metrics)
 
@@ -135,10 +159,7 @@ def calculate_period_respiratory_metrics(
     pressure_data: pd.DataFrame,
     include_std: bool = False,
 ) -> dict[str, float]:
-    """
-    Calculates summary respiratory metrics (mean ± std optionally).
-    """
-
+    """Aggregate per-cycle respiratory metrics without changing ddof semantics."""
     if len(peak_indices) < 2 or len(trough_indices) < 2:
         return {
             "T_I_mean": np.nan,
@@ -164,84 +185,29 @@ def calculate_period_respiratory_metrics(
             ),
         }
 
-    # Align peak/trough order
-    if trough_indices.iloc[0] > peak_indices.iloc[0]:
-        peak_indices = peak_indices.iloc[1:]
-        period_peaks = period_peaks.iloc[1:]
-    if peak_indices.iloc[-1] < trough_indices.iloc[-1]:
-        trough_indices = trough_indices.iloc[:-1]
-
-    min_len = min(len(peak_indices), len(trough_indices))
-    peak_indices = peak_indices.iloc[:min_len]
-    trough_indices = trough_indices.iloc[:min_len]
-    period_peaks = period_peaks.iloc[:min_len]
-
-    # Time metrics
-    peak_vals = peak_indices.values.astype(float)
-    trough_vals = trough_indices.values.astype(float)
-
-    T_I = peak_vals - trough_vals
-    T_E = trough_vals[1:] - peak_vals[:-1]
-    T_TOT = T_I[:-1] + T_E
-    duty_cycle = T_I[:-1] / T_TOT
-
-    peak_pressures = pressure_data.loc[
-        peak_indices.index, "SmoothedPressure"
-    ].values.astype(float)
-    trough_pressures = pressure_data.loc[
-        trough_indices.index, "SmoothedPressure"
-    ].values.astype(float)
-    PI = np.abs(peak_pressures[: len(T_I)] - trough_pressures[: len(T_I)])
-    respiratory_drive = PI / T_I
-
-    peak_to_peak_times = np.diff(peak_vals)
-    frequencies = (
-        1 / peak_to_peak_times if len(peak_to_peak_times) > 0 else np.array([])
+    raw_metrics = calculate_period_respiratory_metrics_raw(
+        period_peaks, peak_indices, trough_indices, pressure_data
     )
-
-    metrics = {}
-
-    # Mean + std pairs
-    metrics["T_I_mean"] = T_I.mean()
-    if include_std:
-        metrics["T_I_std"] = T_I.std()
-
-    metrics["T_E_mean"] = T_E.mean() if len(T_E) else np.nan
-    if include_std:
-        metrics["T_E_std"] = T_E.std() if len(T_E) else np.nan
-
-    metrics["T_TOT_mean"] = T_TOT.mean() if len(T_TOT) else np.nan
-    if include_std:
-        metrics["T_TOT_std"] = T_TOT.std() if len(T_TOT) else np.nan
-
-    metrics["Duty_Cycle_mean"] = duty_cycle.mean() if len(duty_cycle) else np.nan
-    if include_std:
-        metrics["Duty_Cycle_std"] = duty_cycle.std() if len(duty_cycle) else np.nan
-
-    metrics["Respiratory_Drive_mean"] = (
-        respiratory_drive.mean() if len(respiratory_drive) else np.nan
-    )
-    if include_std:
-        metrics["Respiratory_Drive_std"] = (
-            respiratory_drive.std() if len(respiratory_drive) else np.nan
-        )
-
-    metrics["Peak_to_Peak_mean"] = (
-        peak_to_peak_times.mean() if len(peak_to_peak_times) else np.nan
-    )
-    if include_std:
-        metrics["Peak_to_Peak_std"] = (
-            peak_to_peak_times.std() if len(peak_to_peak_times) else np.nan
-        )
-
-    metrics["Frequency_Hz"] = frequencies.mean() if len(frequencies) else np.nan
-    if include_std:
-        metrics["Frequency_Hz_std"] = frequencies.std() if len(frequencies) else np.nan
-
-    metrics["Pressure Difference"] = PI.mean() if len(PI) else np.nan
-    if include_std:
-        metrics["Pressure Difference_std"] = PI.std() if len(PI) else np.nan
-
+    output_names = {
+        "T_I": "T_I",
+        "T_E": "T_E",
+        "T_TOT": "T_TOT",
+        "Duty_Cycle": "Duty_Cycle",
+        "Drive": "Respiratory_Drive",
+        "Peak_to_Peak": "Peak_to_Peak",
+        "Freq": "Frequency_Hz",
+        "Pressure_Diff": "Pressure Difference",
+    }
+    meanless = {"Freq", "Pressure_Diff"}
+    metrics: dict[str, float] = {}
+    for raw_name, output_name in output_names.items():
+        values = np.asarray(raw_metrics[raw_name], dtype=float)
+        mean_key = output_name if raw_name in meanless else f"{output_name}_mean"
+        metrics[mean_key] = float(values.mean()) if values.size else np.nan
+        if include_std:
+            metrics[f"{output_name}_std"] = (
+                float(np.std(values)) if values.size else np.nan
+            )
     return metrics
 
 
@@ -256,16 +222,7 @@ def calculate_period_respiratory_metrics_raw(
     """
 
     if len(peak_indices) < 2 or len(trough_indices) < 2:
-        return {
-            "T_I": np.array([]),
-            "T_E": np.array([]),
-            "T_TOT": np.array([]),
-            "Duty_Cycle": np.array([]),
-            "Drive": np.array([]),
-            "Pressure_Diff": np.array([]),
-            "Peak_to_Peak": np.array([]),
-            "Freq": np.array([]),
-        }
+        return {key: np.array([]) for key in RAW_CYCLE_METRIC_KEYS}
 
     if trough_indices.iloc[0] > peak_indices.iloc[0]:
         peak_indices = peak_indices.iloc[1:]
@@ -325,16 +282,7 @@ def summarize_respiratory_cycles(
     averaging.
     """
 
-    metrics: dict[str, list[float]] = {
-        "T_I": [],
-        "T_E": [],
-        "T_TOT": [],
-        "Duty_Cycle": [],
-        "Drive": [],
-        "Pressure_Diff": [],
-        "Peak_to_Peak": [],
-        "Freq": [],
-    }
+    pooled: dict[str, list[np.ndarray]] = {key: [] for key in RAW_CYCLE_METRIC_KEYS}
 
     for peaks, troughs in zip(all_peaks, all_troughs, strict=False):
         if len(peaks) < 2 or len(troughs) < 2:
@@ -344,32 +292,16 @@ def summarize_respiratory_cycles(
             peaks, peaks, troughs, pressure_data
         )
 
-        for key in metrics:
+        for key, arrays in pooled.items():
             val = raw.get(key)
+            if isinstance(val, (pd.Series | np.ndarray | list | tuple)) and len(val):
+                arrays.append(np.asarray(val, dtype=float))
 
-            if isinstance(val, (pd.Series | np.ndarray | list | tuple)):
-                if len(val) > 0:
-                    metrics[key].extend(map(float, val))
-
-    def agg(key: str) -> dict[str, float]:
-        data = metrics[key]
-        return {
-            f"{key}_mean": float(np.mean(data)) if data else np.nan,
-            f"{key}_std": float(np.std(data)) if data else np.nan,
-        }
-
-    result = {}
-    for key in [
-        "T_I",
-        "T_E",
-        "T_TOT",
-        "Duty_Cycle",
-        "Drive",
-        "Pressure_Diff",
-        "Peak_to_Peak",
-        "Freq",
-    ]:
-        result.update(agg(key))
+    result: dict[str, float] = {}
+    for key, arrays in pooled.items():
+        data = np.concatenate(arrays) if arrays else None
+        result[f"{key}_mean"] = float(np.mean(data)) if data is not None else np.nan
+        result[f"{key}_std"] = float(np.std(data)) if data is not None else np.nan
 
     result["Frequency_Hz"] = result.pop("Freq_mean", np.nan)
     result["Frequency_Hz_std"] = result.pop("Freq_std", np.nan)
@@ -377,53 +309,67 @@ def summarize_respiratory_cycles(
     return result
 
 
+def _has_atm_pressure(atm_pressure_data: pd.DataFrame) -> bool:
+    return not atm_pressure_data.empty and "AtmPressure" in atm_pressure_data.columns
+
+
+def _atm_pressure_stats(values: pd.Series) -> dict[str, float]:
+    """Mean/SD/min/max of NaN-free atmospheric-pressure readings."""
+    return {
+        "Mean": float(values.mean()),
+        "SD": float(values.std()),
+        "Min": float(values.min()),
+        "Max": float(values.max()),
+    }
+
+
 def compute_atm_pressure_session_summary(
     atm_pressure_data: pd.DataFrame,
 ) -> pd.DataFrame:
     """Return overall atmospheric-pressure stats for the full recording."""
-    if atm_pressure_data.empty or "AtmPressure" not in atm_pressure_data.columns:
+    if not _has_atm_pressure(atm_pressure_data):
         return pd.DataFrame(columns=["Mean", "SD", "Min", "Max"])
-    vals = atm_pressure_data["AtmPressure"].dropna()
-    row: dict[str, Any] = {
-        "Mean": float(vals.mean()),
-        "SD": float(vals.std()),
-        "Min": float(vals.min()),
-        "Max": float(vals.max()),
+    return pd.DataFrame(
+        [_atm_pressure_stats(atm_pressure_data["AtmPressure"].dropna())]
+    )
+
+
+def _empty_atm_pressure_row(bin_start: float, bin_end: float) -> dict[str, Any]:
+    """Build the stable empty atmospheric-pressure bin row."""
+    return {
+        "Bin_Start_s": bin_start,
+        "Bin_End_s": bin_end,
+        "Mean": np.nan,
+        "SD": np.nan,
+        "Min": np.nan,
+        "Max": np.nan,
+        "N": 0,
     }
-    return pd.DataFrame([row])
 
 
 def compute_atm_pressure_time_bins(
     pressure_data: pd.DataFrame,
     atm_pressure_data: pd.DataFrame,
-    bin_size_sec: int,
+    bin_size_sec: int | float,
 ) -> pd.DataFrame:
     """
     Bin atmospheric pressure from start to end of recording, producing
     mean/SD/min/max/N per bin. Uses pressure_data only for the time axis.
     """
+    bin_size_sec = require_positive_integer(bin_size_sec, "bin_size_sec")
     min_time = pressure_data["TimeSinceReference"].min()
     max_time = pressure_data["TimeSinceReference"].max()
 
     bin_edges = np.arange(min_time, max_time + bin_size_sec, bin_size_sec)
+    has_atm_pressure = _has_atm_pressure(atm_pressure_data)
     rows: list[dict[str, Any]] = []
 
     for i in range(len(bin_edges) - 1):
         bin_start = float(bin_edges[i])
         bin_end = float(bin_edges[i + 1])
 
-        if atm_pressure_data.empty or "AtmPressure" not in atm_pressure_data.columns:
-            rows.append(
-                {
-                    "Bin_Start_s": bin_start,
-                    "Bin_End_s": bin_end,
-                    "Mean": np.nan,
-                    "SD": np.nan,
-                    "Min": np.nan,
-                    "Max": np.nan,
-                    "N": 0,
-                }
-            )
+        if not has_atm_pressure:
+            rows.append(_empty_atm_pressure_row(bin_start, bin_end))
             continue
 
         upper_bound = (
@@ -434,26 +380,13 @@ def compute_atm_pressure_time_bins(
         mask = (atm_pressure_data["TimeSinceReference"] >= bin_start) & upper_bound
         vals = atm_pressure_data.loc[mask, "AtmPressure"].dropna()
         if vals.empty:
-            rows.append(
-                {
-                    "Bin_Start_s": bin_start,
-                    "Bin_End_s": bin_end,
-                    "Mean": np.nan,
-                    "SD": np.nan,
-                    "Min": np.nan,
-                    "Max": np.nan,
-                    "N": 0,
-                }
-            )
+            rows.append(_empty_atm_pressure_row(bin_start, bin_end))
         else:
             rows.append(
                 {
                     "Bin_Start_s": bin_start,
                     "Bin_End_s": bin_end,
-                    "Mean": float(vals.mean()),
-                    "SD": float(vals.std()),
-                    "Min": float(vals.min()),
-                    "Max": float(vals.max()),
+                    **_atm_pressure_stats(vals),
                     "N": int(vals.count()),
                 }
             )

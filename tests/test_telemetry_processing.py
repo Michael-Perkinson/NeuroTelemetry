@@ -23,6 +23,16 @@ def _temp_telemetry(rows: list[tuple[str, str]]) -> pd.DataFrame:
     )
 
 
+@pytest.mark.parametrize("raw", [pd.DataFrame(), pd.DataFrame(columns=[0, 1])])
+def test_process_telemetry_rejects_empty_raw_data(raw: pd.DataFrame) -> None:
+    with pytest.raises(ValueError, match="empty or has no columns"):
+        process_telemetry_to_aligned_frame(
+            raw,
+            behaviour_data=None,
+            alignment_date_time="01/01/2025 10:00:00 AM",
+        )
+
+
 def test_behaviour_alignment_uses_video_start_and_first_valid_sample_directly() -> None:
     telemetry = _temp_telemetry(
         [

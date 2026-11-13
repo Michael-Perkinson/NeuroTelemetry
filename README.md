@@ -45,6 +45,34 @@ crossing an outage or margin is not treated as fully covered.
 - Bins signals and peaks relative to injection (mean ± SEM)
 - Optionally integrates temperature and activity data from telemetry implants
 - Exports Excel summaries and plots
+- Optional **fever analysis**: per-session summary values plus trace, binned,
+  early-window, peak and lag figures, a graph-only `report.html`, and CSV/JSON
+  tables. It is ticked by default on a fresh GUI settings store; untick it to
+  skip. The preset button applies the report windows (120 min pre, 360 min post,
+  30 min bins, 2.5 min gap), while the analysis itself remains user-toggleable.
+  - User path: select the telemetry and photometry files → **Apply fever
+    defaults** → tick **Fever analysis (optional)** → **Run Analysis**.
+  - Results are written beside the telemetry file under
+    `<telemetry-parent>/extracted_data/<telemetry-stem>_PhotometryAnalysis/`
+    `report_<run-stamp>/`, with figures in `figures/` and a
+    graph-and-table-only `report.html`.
+  - Summary means and SEM use one-minute means, not raw photometry samples, so
+    the sample rate does not shrink the uncertainty. The baseline coverage and
+    observed duration are reported explicitly.
+  - This is per-session analysis. The within-animal saline-vs-LPS group
+    comparison is not yet in the app; it needs multiple session summaries with
+    animal/condition labels.
+  - Timing is saved **per photometry file**, keyed by full path with a filename
+    fallback. Selecting a file reloads its start time, injection, windows, bin,
+    gap and fever choice. A new file does not inherit the previous file's
+    injection: the injection field resets and the date is prefilled from the
+    filename. The cache lives in the app config directory as
+    `photometry_file_settings.json`. **Apply fever defaults** resets only the
+    report windows, not the start/injection times.
+  - The report flags a likely reference artifact when the late dF/F slope and
+    the late 405 slope point in opposite directions. Treat the flagged late
+    dF/F change as suspect and inspect the 405 channel before interpreting it
+    as biology.
 
 ---
 

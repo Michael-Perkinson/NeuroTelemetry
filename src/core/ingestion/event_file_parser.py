@@ -1,8 +1,10 @@
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeAlias
 
 import pandas as pd
+
+BehaviourInstance: TypeAlias = tuple[int, float, float, float]
 
 REQUIRED_COLUMNS = {
     "event": "behavior",
@@ -38,10 +40,18 @@ def read_and_process_event_file(event_file_path: Path) -> pd.DataFrame:
     return df[["event", "instance", "start", "end", "duration"]]
 
 
+def _finite_float(value: object) -> float | None:
+    try:
+        converted = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return converted if math.isfinite(converted) else None
+
+
 def select_fully_covered_windows(
     behaviour_to_plot: str,
-    behaviour_data: dict[str, list[tuple[int, float, float, float]]],
-    reference_timestamp: pd.Timestamp,
+    behaviour_data: dict[str, list[BehaviourInstance]],
+    reference_timestamp: pd.Timestamp | None = None,
     telemetry_bounds: tuple[float, float] | None = None,
     telemetry_intervals: list[tuple[float, float]] | None = None,
 ) -> list[tuple[float, float]]:
@@ -53,6 +63,13 @@ def select_fully_covered_windows(
         telemetry_bounds=telemetry_bounds,
         telemetry_intervals=telemetry_intervals,
     )
+    return select_fully_covered_ranges(coverage)
+
+
+def select_fully_covered_ranges(
+    coverage: list[dict[str, Any]],
+) -> list[tuple[float, float]]:
+    """Extract the time bounds of already-classified covered windows."""
     return [
         (record["start"], record["end"])
         for record in coverage
@@ -62,11 +79,18 @@ def select_fully_covered_windows(
 
 def classify_behaviour_windows(
     behaviour_to_plot: str,
-    behaviour_data: dict[str, list[tuple[int, float, float, float]]],
+    behaviour_data: dict[str, list[BehaviourInstance]],
     telemetry_bounds: tuple[float, float] | None = None,
     telemetry_intervals: list[tuple[float, float]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Classify behavior windows against telemetry coverage on video time."""
+    """Classify behavior windows against telemetry coverage.
+
+    Behaviour start and end values are interpreted on the caller-selected
+    timeline. When ``telemetry_intervals`` is supplied it takes precedence over
+    ``telemetry_bounds``; the bounds-only form remains for legacy callers.
+    The legacy ``reference_timestamp`` argument is retained by
+    :func:`select_fully_covered_windows`, but no timestamp conversion is done.
+    """
     instances = behaviour_data.get(behaviour_to_plot, [])
     if telemetry_bounds is None:
         telemetry_start, telemetry_end = float("-inf"), float("inf")
@@ -81,18 +105,11 @@ def classify_behaviour_windows(
             for interval_start, interval_end in telemetry_intervals
         ]
 
-    def finite_float(value: object) -> float | None:
-        try:
-            converted = float(value)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return None
-        return converted if math.isfinite(converted) else None
-
     records: list[dict[str, Any]] = []
     for instance, start, end, duration in instances:
-        start_value = finite_float(start)
-        end_value = finite_float(end)
-        duration_value = finite_float(duration)
+        start_value = _finite_float(start)
+        end_value = _finite_float(end)
+        duration_value = _finite_float(duration)
         record: dict[str, Any] = {
             "instance": int(instance),
             "start": start_value,
@@ -133,7 +150,7 @@ def classify_behaviour_windows(
 
 def structure_behaviour_events(
     event_df: pd.DataFrame,
-) -> dict[str, list[tuple[int, float, float, float]]]:
+) -> dict[str, list[BehaviourInstance]]:
     """Convert the dataframe of events into a dictionary grouped by event name."""
     return {
         str(event): list(

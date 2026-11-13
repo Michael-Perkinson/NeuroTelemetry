@@ -30,13 +30,11 @@ def create_folders_for_graphs(data_file_path: Path) -> tuple[Path, Path, Path, s
     base_folder = data_file_path.with_suffix("")
     file_base = base_folder.name
 
-    html_save_folder = base_folder / "html"
-    svg_save_folder = base_folder / "svg"
-    full_trace_folder = base_folder / "full_trace"
-
-    html_save_folder.mkdir(parents=True, exist_ok=True)
-    svg_save_folder.mkdir(parents=True, exist_ok=True)
-    full_trace_folder.mkdir(parents=True, exist_ok=True)
+    html_save_folder, svg_save_folder, full_trace_folder = (
+        base_folder / name for name in ("html", "svg", "full_trace")
+    )
+    for folder in (html_save_folder, svg_save_folder, full_trace_folder):
+        folder.mkdir(parents=True, exist_ok=True)
 
     return html_save_folder, svg_save_folder, full_trace_folder, file_base
 

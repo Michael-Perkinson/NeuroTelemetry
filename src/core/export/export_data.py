@@ -2,9 +2,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from src.core.logger import log_error, log_info
+from src.core.respiratory.period_analysis import period_within_window
 
 
 def summarize_peak_counts_per_window(
@@ -18,6 +20,8 @@ def summarize_peak_counts_per_window(
     Returns a list of dictionaries suitable for DataFrame export.
     """
     summary_data = []
+    peak_times = np.asarray(valid_peak_times_all, dtype=float)
+    sorted_peak_times = np.sort(peak_times[np.isfinite(peak_times)])
 
     for window_start_time, window_end_time in time_windows:
         summary_data.append(
@@ -32,13 +36,25 @@ def summarize_peak_counts_per_window(
         )
 
         for valid_start, valid_end in updated_valid_periods:
-            if (
-                window_start_time <= valid_start <= window_end_time
-                and window_start_time <= valid_end <= window_end_time
+            if period_within_window(
+                window_start_time, window_end_time, valid_start, valid_end
             ):
-                num_valid_peaks = sum(
-                    valid_start <= peak <= valid_end for peak in valid_peak_times_all
-                )
+                if (
+                    np.isfinite(valid_start)
+                    and np.isfinite(valid_end)
+                    and valid_start <= valid_end
+                ):
+                    num_valid_peaks = int(
+                        np.searchsorted(sorted_peak_times, valid_end, side="right")
+                        - np.searchsorted(sorted_peak_times, valid_start, side="left")
+                    )
+                elif valid_start > valid_end:
+                    num_valid_peaks = 0
+                else:
+                    num_valid_peaks = sum(
+                        valid_start <= peak <= valid_end
+                        for peak in valid_peak_times_all
+                    )
                 duration = valid_end - valid_start
                 ppm = (num_valid_peaks / duration) * 60 if duration > 0 else None
 
@@ -144,26 +160,22 @@ def export_data_to_excel(
             summary_df.to_excel(writer, sheet_name="Summary Data", index=False)
 
             start_row = 0
-            if session_overall_df is not None and not session_overall_df.empty:
+            for block_title, block_df in (
+                ("Overall Session", session_overall_df),
+                ("Binned", session_binned_df),
+            ):
+                if block_df is None or block_df.empty:
+                    continue
                 # Title row, then df one row below
-                session_overall_df.to_excel(
+                block_df.to_excel(
                     writer,
                     sheet_name="Atmospheric Pressure",
                     index=False,
                     startrow=start_row + 1,
                 )
                 ws = writer.sheets["Atmospheric Pressure"]
-                ws.cell(row=start_row + 1, column=1).value = "Overall Session"
-                start_row += len(session_overall_df) + 3
-            if session_binned_df is not None and not session_binned_df.empty:
-                session_binned_df.to_excel(
-                    writer,
-                    sheet_name="Atmospheric Pressure",
-                    index=False,
-                    startrow=start_row + 1,
-                )
-                ws = writer.sheets["Atmospheric Pressure"]
-                ws.cell(row=start_row + 1, column=1).value = "Binned"
+                ws.cell(row=start_row + 1, column=1).value = block_title
+                start_row += len(block_df) + 3
 
             global_summary_df.to_excel(writer, sheet_name="Global Summary", index=False)
             per_bin_df.to_excel(writer, sheet_name="Per Bin", index=False)

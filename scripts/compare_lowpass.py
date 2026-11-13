@@ -16,7 +16,6 @@ from pathlib import Path
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from scipy.signal import butter, filtfilt
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -26,14 +25,9 @@ from src.core.ingestion.event_file_parser import (
     structure_behaviour_events,
 )
 from src.core.ingestion.telemetry_processing import process_telemetry_to_aligned_frame
+from src.core.respiratory.signal_processing import butter_lowpass_filter
 
 CUTOFFS = [20, 30, 40, 50, 60, 75, 100]
-
-
-def _lowpass(data, cutoff, fs, order=3):
-    nyq = 0.5 * fs
-    b, a = butter(order, cutoff / nyq, btype="low", analog=False)
-    return filtfilt(b, a, data)
 
 
 def load_pressure(telemetry_csv, event_csv, video_time):
@@ -82,7 +76,9 @@ def main():
         vertical_spacing=0.03,
     )
 
-    signals = [raw[i0:i1]] + [_lowpass(raw, c, fs)[i0:i1] for c in CUTOFFS]
+    signals = [raw[i0:i1]] + [
+        butter_lowpass_filter(raw, cutoff_hz=c, fs=fs)[i0:i1] for c in CUTOFFS
+    ]
 
     for row, sig in enumerate(signals, start=1):
         fig.add_trace(

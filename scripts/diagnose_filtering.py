@@ -23,22 +23,15 @@ from pathlib import Path
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from scipy.signal import butter, filtfilt, savgol_filter
+from scipy.signal import savgol_filter
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.core.ingestion.data_file_parser import retrieve_telemetry_data
-from src.core.ingestion.event_file_parser import (
-    read_and_process_event_file,
-    structure_behaviour_events,
+from scripts.compare_lowpass import load_pressure
+from src.core.respiratory.signal_processing import (
+    butter_highpass_filter,
+    butter_lowpass_filter,
 )
-from src.core.ingestion.telemetry_processing import process_telemetry_to_aligned_frame
-
-
-def _butter(data, cutoff, fs, btype, order=3):
-    nyq = 0.5 * fs
-    b, a = butter(order, cutoff / nyq, btype=btype, analog=False)
-    return filtfilt(b, a, data)
 
 
 def main():
@@ -61,17 +54,7 @@ def main():
     args = parser.parse_args()
 
     print(f"Loading: {args.telemetry_csv}")
-    telemetry_df = retrieve_telemetry_data(args.telemetry_csv)
-    event_df = read_and_process_event_file(args.event_csv)
-    behaviour_data = structure_behaviour_events(event_df)
-
-    processed = process_telemetry_to_aligned_frame(
-        telemetry_df,
-        behaviour_data,
-        args.video_time,
-        timeline_origin="first_valid",
-    )
-    pressure_data = processed["Pressure"]
+    pressure_data = load_pressure(args.telemetry_csv, args.event_csv, args.video_time)
 
     fs = 500.0  # known from file header
     print(f"Using sample rate: {fs} Hz")
@@ -88,15 +71,14 @@ def main():
     raw_slice = raw[i0:i1]
 
     # Reproduce each filter step exactly as the pipeline does
-    highpassed = _butter(raw, cutoff=0.02, fs=fs, btype="high")[i0:i1]
-    lowpassed = _butter(raw, cutoff=20.0, fs=fs, btype="low")[i0:i1]
+    highpassed = butter_highpass_filter(raw, fs=fs, cutoff_hz=0.02)[i0:i1]
+    lowpassed_full = butter_lowpass_filter(raw, cutoff_hz=20.0, fs=fs)
+    lowpassed = lowpassed_full[i0:i1]
 
     window = min(35, len(raw) - 1)
     if window % 2 == 0:
         window -= 1
-    savgol = savgol_filter(
-        _butter(raw, cutoff=20.0, fs=fs, btype="low"), window_length=window, polyorder=2
-    )[i0:i1]
+    savgol = savgol_filter(lowpassed_full, window_length=window, polyorder=2)[i0:i1]
 
     # Also grab the actual SmoothedPressure the pipeline produced
     smoothed_actual = pressure_data["SmoothedPressure"].to_numpy(dtype=float)[i0:i1]

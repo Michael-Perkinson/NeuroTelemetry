@@ -22,13 +22,12 @@ def find_shoulders(
     dvdt_left_of_min = dvdt_segment[:global_min_index]
 
     # Last +→– zero crossing in the left-of-min region
-    zero_crossing_indices: list[int] = []
-    for i in range(dvdt_left_of_min.size - 1):
-        if dvdt_left_of_min[i] >= 0 and dvdt_left_of_min[i + 1] < 0:
-            zero_crossing_indices.append(i + 1)
+    zero_crossing_indices = (
+        np.flatnonzero((dvdt_left_of_min[:-1] >= 0) & (dvdt_left_of_min[1:] < 0)) + 1
+    )
 
-    if zero_crossing_indices:
-        search_start_index = zero_crossing_indices[-1]
+    if zero_crossing_indices.size:
+        search_start_index = int(zero_crossing_indices[-1])
     else:
         nearest_to_zero_index = int(np.argmin(np.abs(dvdt_left_of_min)))
         if dvdt_left_of_min[nearest_to_zero_index] > -0.5:
@@ -116,12 +115,9 @@ def analyse_peaks(
         window_mask = (pressure_data["TimeSinceReference"] >= start_time) & (
             pressure_data["TimeSinceReference"] <= end_time
         )
-        smoothed_window = pressure_data.loc[window_mask, "SmoothedPressure"]
         pressure_data_window = pressure_data[window_mask]
-        dvdt_window = pressure_data.loc[window_mask, "dvdt"]
-
-        smoothed_array = smoothed_window.to_numpy()
-        dvdt_array = dvdt_window.to_numpy()
+        smoothed_array = pressure_data_window["SmoothedPressure"].to_numpy()
+        dvdt_array = pressure_data_window["dvdt"].to_numpy()
         time_array = pressure_data_window["TimeSinceReference"]
 
         _, _, _, peaks, shoulders = find_peaks_and_shoulders(
@@ -132,7 +128,7 @@ def analyse_peaks(
         peaks = np.asarray(peaks, dtype=int)
         shoulders = np.asarray(shoulders, dtype=int)
 
-        # Truncate to match lengths if necessary
+        # Keep the defensive alignment for custom/mocked shoulder detectors.
         if len(peaks) != len(shoulders):
             min_len = min(len(peaks), len(shoulders))
             peaks = peaks[:min_len]

@@ -542,6 +542,20 @@ class TestDataAlignmentHelpers(unittest.TestCase):
 
         self.assertEqual(intervals, [(0.0, 1.0), (3.0, 3.0), (4.5, 4.5)])
 
+    def test_continuous_signal_coverage_keeps_single_valid_sample(self) -> None:
+        numerical = pd.DataFrame(
+            {
+                "TimeSinceReference": [4.0, 5.0],
+                "Pressure": [np.nan, 1.0],
+            }
+        )
+
+        intervals = continuous_signal_coverage(
+            numerical, "Pressure", max_gap_seconds=1.0
+        )
+
+        self.assertEqual(intervals, [(5.0, 5.0)])
+
     def test_trim_coverage_intervals_reserves_filter_edges(self) -> None:
         self.assertEqual(
             trim_coverage_intervals([(0.0, 10.0), (20.0, 21.0)], margin_seconds=1.0),
@@ -621,11 +635,73 @@ class TestDataAlignmentHelpers(unittest.TestCase):
             require_signal_frame({"Activity": pd.DataFrame()}, "Activity").empty
         )
 
-        pressure_df = pd.DataFrame({"Pressure": [1.0]})
+        pressure_df = pd.DataFrame({"TimeSinceReference": [0.0], "Pressure": [1.0]})
         self.assertTrue(
             require_signal_frame({"Pressure": pressure_df}, "Pressure").equals(
                 pressure_df
             )
+        )
+
+
+class TestTelemetryHelperCharacterization(unittest.TestCase):
+    def test_continuous_signal_coverage_sorts_dedupes_and_returns_floats(self) -> None:
+        numerical = pd.DataFrame(
+            {
+                "TimeSinceReference": [5, 1, 2, 2, 9, 10, 3, 4],
+                "Pressure": [1.0, 1.0, 1.0, 1.0, np.nan, 1.0, "x", 1.0],
+            }
+        )
+
+        coverage = continuous_signal_coverage(
+            numerical, "Pressure", max_gap_seconds=1.0
+        )
+
+        self.assertEqual(coverage, [(1.0, 2.0), (4.0, 5.0), (10.0, 10.0)])
+        self.assertTrue(all(type(v) is float for pair in coverage for v in pair))
+
+    def test_continuous_signal_coverage_returns_empty_without_valid_rows(self) -> None:
+        numerical = pd.DataFrame(
+            {"TimeSinceReference": [0.0, np.nan], "Pressure": [np.nan, 1.0]}
+        )
+
+        self.assertEqual(
+            continuous_signal_coverage(numerical, "Pressure", max_gap_seconds=1.0),
+            [],
+        )
+
+    def test_split_data_returns_independent_reindexed_rows(self) -> None:
+        raw = pd.DataFrame({0: ["# meta,1", "Time,P", "t0,1", "t1,2"]})
+
+        meta, numeric = split_data(raw, 1)
+        numeric.iloc[0, 1] = "changed"
+
+        self.assertEqual(meta.values.tolist(), [["# meta", "1"]])
+        self.assertEqual(numeric.index.tolist(), [0, 1, 2])
+        self.assertEqual(raw[0].tolist(), ["# meta,1", "Time,P", "t0,1", "t1,2"])
+        self.assertEqual(split_data(raw, 1)[1].values.tolist()[0], ["Time", "P"])
+
+    def test_build_output_frames_keeps_first_atm_row_per_period(self) -> None:
+        numerical = pd.DataFrame(
+            {
+                "TimeSinceReference": [0.0, 0.2, 0.6, 1.4, 1.6, 2.4, np.nan],
+                "Temp": [36.0] * 7,
+                "AtmPressure": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+            },
+            index=[10, 11, 12, 13, 14, 15, 16],
+        )
+        before = numerical.copy()
+
+        processed = build_output_frames(numerical, {"AtmPressure": 1.0})
+
+        pd.testing.assert_frame_equal(numerical, before)
+        pd.testing.assert_frame_equal(
+            processed["AtmPressure"],
+            pd.DataFrame(
+                {
+                    "TimeSinceReference": [0.0, 0.6, 1.6, np.nan],
+                    "AtmPressure": [1.0, 3.0, 5.0, 7.0],
+                }
+            ),
         )
 
 

@@ -137,22 +137,24 @@ class TestRespiratoryMetrics(unittest.TestCase):
         self.assertAlmostEqual(float(summary["T_TOT_mean"]), 2.0)
         self.assertAlmostEqual(float(summary["Frequency_Hz"]), 0.5)
 
-    def test_calculate_binned_period_metrics_flags_missing_channels(self) -> None:
+    def test_calculate_binned_period_metrics_handles_missing_channels(self) -> None:
         pressure = pd.DataFrame({"SmoothedPressure": [10.0, 5.0, 10.0, 5.0]})
         peaks = pd.Series([0.5, 1.5], index=[1, 3])
         troughs = pd.Series([0.25, 1.25], index=[0, 2])
 
-        with self.assertRaises(KeyError):
-            calculate_binned_period_metrics(
-                period_start_time=0.0,
-                period_end_time=2.0,
-                bin_size_sec=2,
-                peak_times=peaks,
-                trough_times=troughs,
-                pressure_data=pressure,
-                temp_data=pd.DataFrame(),
-                activity_data=pd.DataFrame(),
-            )
+        binned = calculate_binned_period_metrics(
+            period_start_time=0.0,
+            period_end_time=2.0,
+            bin_size_sec=2,
+            peak_times=peaks,
+            trough_times=troughs,
+            pressure_data=pressure,
+            temp_data=pd.DataFrame(),
+            activity_data=pd.DataFrame(),
+        )
+
+        self.assertTrue(binned["Mean_Temperature"].isna().all())
+        self.assertTrue(binned["Mean_Activity"].isna().all())
 
     def test_compute_atm_pressure_session_summary_returns_basic_stats(self) -> None:
         atm = pd.DataFrame({"AtmPressure": [100.0, 102.0, np.nan, 104.0]})

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import pandas as pd
 import pytest
 
 from src.controllers.pressure_controller import (
@@ -56,6 +57,18 @@ def test_pressure_pipeline_smoke(local_tmpdir: Path) -> None:
     assert results["analysis_folder"] == analysis_folder
     assert results["config_path"].parent == analysis_folder / "logs"
     assert results["config_path"].is_file()
+
+
+def test_pressure_pipeline_rejects_fractional_bin_sizes(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="positive finite integer"):
+        run_pressure_pipeline(
+            telemetry_df=pd.DataFrame(),
+            event_df=pd.DataFrame(),
+            behaviour_to_plot="Sleep",
+            video_time="01/11/2025 04:59:59 PM",
+            bin_size_sec=10.5,
+            output_path=tmp_path / "pressure.csv",
+        )
 
 
 def test_pressure_pipeline_handles_failure_gracefully(
@@ -120,6 +133,58 @@ def test_pressure_pipeline_handles_failure_gracefully(
             assert "ErrorMessage" in config_data
             assert "Simulated behavior structure failure" in config_data["ErrorMessage"]
             assert "FailedAt" in config_data
+
+
+def test_pressure_manifest_fields_and_order_are_stable(tmp_path: Path) -> None:
+    from src.controllers.pressure_controller import _build_pressure_metadata
+
+    metadata = _build_pressure_metadata(
+        date_str="20250101_120000",
+        behaviour_to_plot="Sleep",
+        video_time="01/01/2025 12:00:00 PM",
+        output_path=tmp_path / "telemetry.csv",
+        bin_size_sec=10,
+        atm_bin_size_sec=300,
+        export_atm_summary=True,
+        event_path=tmp_path / "events.csv",
+    )
+
+    assert list(metadata.items()) == [
+        ("ConfigSchemaVersion", 3),
+        ("RunDate", "20250101_120000"),
+        ("BehaviourToPlot", "Sleep"),
+        ("VideoStartTime", "01/01/2025 12:00:00 PM"),
+        ("VideoTime", "01/01/2025 12:00:00 PM"),
+        ("AlignmentMethod", "absolute_video_start"),
+        ("AnalysisStatus", "started"),
+        ("TelemetryFile", str((tmp_path / "telemetry.csv").resolve())),
+        ("BinSize_s", 10),
+        ("AtmPressureBinSize_s", 300),
+        ("ExportAtmPressureSummary", True),
+        ("PSDMetric", "Ttot"),
+        ("PSDResampleHz", 10.0),
+        ("PSDSegmentDuration_s", 50.0),
+        ("PSDEndTrimSamples", 10),
+        ("PSDWelchSmoothNperseg", 100),
+        ("PSDWelchComparisonDivisor", 3),
+        ("PSDWelchOverlapFraction", 0.5),
+        ("PSDWelchWindow", "hamming"),
+        ("PSDWelchWindowSampling", "symmetric"),
+        ("PSDNominalWelchResolutionHz", 0.1),
+        ("PSDMeanCentered", True),
+        ("PSDDetrended", False),
+        ("PSDNFFT", 2048),
+        ("PSDAUCBandHz", 0.25),
+        ("PSDAUCBandStatus", "Exploratory mouse adaptation"),
+        ("EventFile", str((tmp_path / "events.csv").resolve())),
+    ]
+    assert [type(value).__name__ for value in metadata.values()] == (
+        ["int"]
+        + ["str"] * 7
+        + ["int", "int", "bool", "str"]
+        + ["float", "float", "int", "int", "int", "float", "str", "str"]
+        + ["float", "bool", "bool", "int", "float", "str", "str"]
+    )
 
 
 if __name__ == "__main__":

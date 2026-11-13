@@ -35,6 +35,35 @@
 - Telemetry interpolation no longer invents endpoint values outside a channel's
   observed time range.
 
+### Maintenance
+
+- Photometry mode has an optional fever-analysis report (ticked by default on a
+  fresh GUI settings store; the controller/API default remains off):
+  per-session summary CSV/JSON, trace/binned/early/peak/lag figures, and a
+  graph-only HTML report. The GUI applies the report windows with a preset and
+  opens a non-modal summary/figure viewer after the run. Reports are
+  run-stamped; a report failure does not block the core Excel/full-trace
+  outputs. Summary statistics use one-minute means, peak detection excludes the
+  injection gap and recording outages, and the lag sign follows the documented
+  photometry-leads convention. A reference-drift QC flag warns when the late
+  dF/F slope opposes the late 405 slope (for example, a flat 465 trace with a
+  falling 405 reference producing a spurious dF/F rise).
+- Photometry timing is cached per photometry file (path key plus filename
+  fallback): start time, injection, windows, bin, gap and fever choice. New
+  files do not inherit the previous file's injection.
+- Shared validation, manifest-writing, output-folder, and logging helpers reduce
+  duplicated controller and batch-runner logic.
+- Optional temperature/activity channels now remain safe through ingestion,
+  metrics, plotting, and export paths when absent or incomplete.
+- Batch validation is row-specific and collision diagnostics retain original
+  configuration row numbers.
+- Analysis APIs and batch inputs now reject non-positive, non-finite, or
+  fractional bin/window sizes instead of silently truncating them.
+- Photometry manifests record started, complete, no-data, and failed run status
+  while retaining schema version 2 compatibility.
+- GUI file selection preserves the last valid path when a dialog is cancelled,
+  and analysis controls reject non-positive bin/window values before execution.
+
 ### Compatibility
 
 - Internal controller/core Python call signatures now use one alignment timestamp.
