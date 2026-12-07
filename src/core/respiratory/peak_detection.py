@@ -22,7 +22,7 @@ def find_shoulders(
     dvdt_left_of_min = dvdt_segment[:global_min_index]
 
     # Last +→– zero crossing in the left-of-min region
-    zero_crossing_indices = (
+    zero_crossing_indices: np.ndarray = (
         np.flatnonzero((dvdt_left_of_min[:-1] >= 0) & (dvdt_left_of_min[1:] < 0)) + 1
     )
 

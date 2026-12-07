@@ -150,7 +150,7 @@ def _contiguous_runs(times: np.ndarray, max_gap: float) -> list[tuple[int, int]]
     """Half-open index runs separated by gaps larger than ``max_gap``."""
     if len(times) < 2:
         return [(0, len(times))] if len(times) else []
-    breaks = np.flatnonzero(np.diff(times) > max_gap) + 1
+    breaks: np.ndarray = np.flatnonzero(np.diff(times) > max_gap) + 1
     bounds = np.concatenate([[0], breaks, [len(times)]])
     return [(int(a), int(b)) for a, b in zip(bounds[:-1], bounds[1:], strict=True)]
 
