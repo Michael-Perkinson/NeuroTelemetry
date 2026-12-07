@@ -14,9 +14,44 @@ import numpy as np
 import pandas as pd
 
 from src.core.photometry.photometry_report import (
+    BIN_WIDTHS,
     PhotometryReport,
     long_summary,
 )
+
+WORKBOOK_NAME = "binned_report.xlsx"
+PEAK_PHASES_NAME = "peak_phases.csv"
+PEAK_METHOD_TEXT = (
+    "Peaks are the HTML-report detections: residual = dF/F minus a centred "
+    "60-second rolling mean within each continuous valid run; a peak needs "
+    "residual height and prominence at or above the threshold, where the "
+    "threshold is peak_sigma (5) x a global MAD-based sigma of all valid "
+    "residuals (prominence floor 0.15). This is not the older non-report "
+    "photometry peak pipeline. Rise/decay kinetics are not reported."
+)
+PHASE_METHOD_TEXT = (
+    "Pre = valid samples from -pre_min up to -gap_min; post = valid samples "
+    "from +gap_min up to post_min. The injection gap and recording outages are "
+    "excluded. peak_rate_per_min = peak_count / observed_min, where "
+    "observed_min is the observed valid recording time in that phase (valid "
+    "sample count x median sample step), not the nominal window length. "
+    "mean_amplitude is the mean peak residual height; blank/NaN when a phase "
+    "has no peaks."
+)
+WORKBOOK_COLUMNS = (
+    ("bin_start", "Bin start, minutes from injection (clipped at the gap)."),
+    ("bin_end", "Bin end, minutes from injection (exclusive)."),
+    ("bin_mid", "Bin midpoint, minutes from injection."),
+    ("dff", "Mean of one-minute dF/F 465 means minus the pre-injection baseline."),
+    ("temp", "Mean of one-minute core temperature means minus baseline (deg C)."),
+    ("activity", "Mean of one-minute activity means (counts)."),
+    ("n", "Number of one-minute means with photometry data in the bin (coverage)."),
+)
+
+
+def _bin_sheet_name(width: int) -> str:
+    return f"Bins {width} min"
+
 
 COLORS = {
     "dff": "#1f77b4",
@@ -305,6 +340,9 @@ def write_report_html(report: PhotometryReport, folder: Path) -> Path:
         else ""
     )
     bins_html = report.bins[30].to_html(index=False, classes="table")
+    phases_html = report.peak_phases.to_html(
+        index=False, classes="table", na_rep="—", float_format=lambda v: f"{v:.4g}"
+    )
     peaks_html = report.peaks.head(100).to_html(index=False, classes="table")
     figures = "\n".join(
         f"<h2>{label}</h2><img src='figures/{key}.png' alt='{label}'>"
@@ -327,10 +365,51 @@ th {{ background: #f0f4f8; }}
 <h2>Summary</h2>{summary_html}
 {figures}
 <h2>30-minute bins</h2>{bins_html}
+<p>All 15-, 30- and 60-minute bins are in <code>{WORKBOOK_NAME}</code>.</p>
+<h2>Peaks by injection phase</h2>{phases_html}
+<p>{escape(PHASE_METHOD_TEXT)}</p>
+<p>{escape(PEAK_METHOD_TEXT)}</p>
 <h2>Detected peaks</h2>{peaks_html}
 </body></html>"""
     path = folder / "report.html"
     path.write_text(html, encoding="utf-8")
+    return path
+
+
+def write_report_workbook(report: PhotometryReport, folder: Path) -> Path:
+    """Write the aligned bins at every report width plus the peak phase table."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / WORKBOOK_NAME
+    notes = pd.DataFrame(
+        [
+            *[
+                {
+                    "item": f"{_bin_sheet_name(width)} sheet",
+                    "description": f"Aligned {width}-minute bins.",
+                }
+                for width in BIN_WIDTHS
+            ],
+            *[
+                {"item": column, "description": text}
+                for column, text in WORKBOOK_COLUMNS
+            ],
+            {
+                "item": "Bins",
+                "description": "Bins span -pre_min to post_min; bins crossing "
+                "the injection gap are split around it and empty bins are "
+                "omitted. Blank temp/activity means no telemetry in that bin.",
+            },
+            {"item": "Peak phases sheet", "description": PHASE_METHOD_TEXT},
+            {"item": "Peak detection", "description": PEAK_METHOD_TEXT},
+        ]
+    )
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        for width in BIN_WIDTHS:
+            report.bins[width].to_excel(
+                writer, sheet_name=_bin_sheet_name(width), index=False
+            )
+        report.peak_phases.to_excel(writer, sheet_name="Peak phases", index=False)
+        notes.to_excel(writer, sheet_name="Notes", index=False)
     return path
 
 
@@ -345,6 +424,9 @@ def export_report_bundle(report: PhotometryReport, folder: Path) -> dict[str, Pa
     )
     report.bins[30].to_csv(folder / "binned_30min.csv", index=False)
     report.peaks.to_csv(folder / "peaks.csv", index=False)
+    phases_path = folder / PEAK_PHASES_NAME
+    report.peak_phases.to_csv(phases_path, index=False)
+    workbook = write_report_workbook(report, folder)
     report.lag.to_csv(folder / "lag.csv", index=False)
     figures = save_report_figures(report, folder / "figures")
     html = write_report_html(report, folder)
@@ -352,5 +434,7 @@ def export_report_bundle(report: PhotometryReport, folder: Path) -> dict[str, Pa
         "folder": folder,
         "summary_csv": summary_path,
         "html": html,
+        "workbook": workbook,
+        "peak_phases_csv": phases_path,
         **figures,
     }

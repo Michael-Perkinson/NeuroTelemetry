@@ -48,6 +48,18 @@
   photometry-leads convention. A reference-drift QC flag warns when the late
   dF/F slope opposes the late 405 slope (for example, a flat 465 trace with a
   falling 405 reference producing a spurious dF/F rise).
+- The fever report now writes `binned_report.xlsx` beside `report.html`, with
+  one sheet per existing bin width (`Bins 15 min`, `Bins 30 min`,
+  `Bins 60 min`) holding the aligned dF/F, core-temperature, activity and
+  coverage (`n`) bins, plus `Peak phases` and `Notes` sheets. Binning is
+  unchanged.
+- The fever report splits its existing detected peaks into pre- and
+  post-injection phases (`peak_phases.csv`, the HTML report, and new
+  `summary.csv`/`summary.json` keys `peak_observed_min_pre`, `peak_count_pre`,
+  `peak_rate_pre_per_min`, `peak_observed_min_post`, `peak_count_post`,
+  `peak_rate_post_per_min`, `peak_amplitude_post_mean`). Rates divide by the
+  observed valid minutes in each phase, excluding the injection gap and
+  outages. Peak detection is unchanged; rise/decay kinetics are deferred.
 - Photometry timing is cached per photometry file (path key plus filename
   fallback): start time, injection, windows, bin, gap and fever choice. New
   files do not inherit the previous file's injection.

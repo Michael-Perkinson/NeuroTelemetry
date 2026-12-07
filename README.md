@@ -56,6 +56,39 @@ crossing an outage or margin is not treated as fully covered.
     `<telemetry-parent>/extracted_data/<telemetry-stem>_PhotometryAnalysis/`
     `report_<run-stamp>/`, with figures in `figures/` and a
     graph-and-table-only `report.html`.
+  - Files in `report_<run-stamp>/`:
+    - `report.html`: figures, summary table, 30-minute bins, peaks by
+      injection phase and the first 100 detected peaks.
+    - `summary.csv` / `summary.json`: one row of summary values, including the
+      pre/post peak phase values listed below.
+    - `binned_report.xlsx`: aligned bins at every report width, one sheet
+      each (`Bins 15 min`, `Bins 30 min`, `Bins 60 min`), plus `Peak phases`
+      and a `Notes` sheet describing every column. Bin columns are `bin_start`,
+      `bin_end`, `bin_mid` (minutes from injection), baseline-subtracted
+      `dff` and `temp`, `activity`, and `n` (number of one-minute means with
+      photometry data, i.e. coverage). Bins crossing the injection gap are split
+      around it, empty bins are omitted, and missing telemetry leaves `temp` /
+      `activity` blank. No interpolation is added.
+    - `binned_30min.csv`, `peaks.csv`, `lag.csv`: unchanged tables.
+    - `peak_phases.csv`: the peak phase table (same as the `Peak phases`
+      sheet).
+    - `figures/`: PNG and SVG figures.
+  - Peaks by injection phase: the report's own detector (residual = dF/F minus
+    a centred 60-second rolling mean within each continuous valid run; height
+    and prominence at least 5 × a global MAD-based sigma of valid residuals,
+    prominence floor 0.15) is unchanged and is not the older non-report
+    photometry peak pipeline. Detected peaks are split into **pre**
+    (`-pre_min` to `-gap_min`) and **post** (`+gap_min` to `post_min`); the
+    injection gap and recording outages are excluded. Each phase reports
+    `observed_min`, `peak_count`, `peak_rate_per_min` and `mean_amplitude`
+    (mean residual peak height; blank when a phase has no peaks). The rate
+    denominator is the **observed valid minutes** in that phase (valid sample
+    count × median sample step), not the nominal window length, so outages do
+    not count as peak-free time; a phase with no valid data has a blank rate.
+    The summary adds `peak_observed_min_pre`, `peak_count_pre`,
+    `peak_rate_pre_per_min`, `peak_observed_min_post`, `peak_count_post`,
+    `peak_rate_post_per_min` and `peak_amplitude_post_mean`. Rise/decay
+    kinetics are not reported.
   - Summary means and SEM use one-minute means, not raw photometry samples, so
     the sample rate does not shrink the uncertainty. The baseline coverage and
     observed duration are reported explicitly.

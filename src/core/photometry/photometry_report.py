@@ -9,7 +9,7 @@ by the raw photometry sample rate.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -23,6 +23,15 @@ BIN_WIDTHS = (15, 30, 60)
 MIN_LAG_PAIRS = 20
 BIN_COLUMNS = ["bin_start", "bin_end", "bin_mid", "dff", "temp", "activity", "n"]
 MINUTE_COLUMNS = ["time_min", "dff_raw", "temp_raw", "activity", "reference_raw"]
+PEAK_PHASE_COLUMNS = [
+    "phase",
+    "window_start_min",
+    "window_end_min",
+    "observed_min",
+    "peak_count",
+    "peak_rate_per_min",
+    "mean_amplitude",
+]
 
 
 @dataclass
@@ -34,6 +43,9 @@ class PhotometryReport:
     bins: dict[int, pd.DataFrame]
     peaks: pd.DataFrame
     lag: pd.DataFrame
+    peak_phases: pd.DataFrame = field(
+        default_factory=lambda: pd.DataFrame(columns=PEAK_PHASE_COLUMNS)
+    )
 
 
 def _window_mask(
@@ -213,6 +225,72 @@ def _observed_minutes(time_min: np.ndarray) -> float:
     return float(len(times) * step)
 
 
+def _peak_phase_table(
+    frame: pd.DataFrame,
+    valid: pd.Series,
+    peaks: pd.DataFrame,
+    pre_min: float,
+    post_min: float,
+    gap_min: float,
+) -> pd.DataFrame:
+    """Split already-detected peaks into pre- and post-injection phases.
+
+    Each phase covers only valid samples (inside the analysis window and outside
+    the injection gap). Rates divide by the observed valid minutes of that
+    phase, so recording outages shorten the denominator instead of counting as
+    peak-free time.
+    """
+    time_min = frame["time_min"]
+    peak_times = (
+        peaks["time_min"].to_numpy(dtype=float)
+        if "time_min" in peaks
+        else np.array([], dtype=float)
+    )
+    amplitudes = (
+        peaks["amplitude"].to_numpy(dtype=float)
+        if "amplitude" in peaks
+        else np.array([], dtype=float)
+    )
+    rows = []
+    for phase, start, end, sample_mask, peak_mask in (
+        (
+            "pre",
+            -pre_min,
+            -gap_min,
+            valid & (time_min < 0),
+            (peak_times >= -pre_min) & (peak_times < -gap_min),
+        ),
+        (
+            "post",
+            gap_min,
+            post_min,
+            valid & (time_min > 0),
+            (peak_times >= gap_min) & (peak_times < post_min),
+        ),
+    ):
+        observed = _observed_minutes(
+            frame.loc[sample_mask, "time_min"].to_numpy(dtype=float)
+        )
+        count = int(peak_mask.sum())
+        phase_amplitudes = amplitudes[peak_mask]
+        rows.append(
+            {
+                "phase": phase,
+                "window_start_min": float(start),
+                "window_end_min": float(max(end, start)),
+                "observed_min": observed,
+                "peak_count": count,
+                "peak_rate_per_min": count / observed if observed > 0 else float("nan"),
+                "mean_amplitude": (
+                    float(np.mean(phase_amplitudes))
+                    if phase_amplitudes.size
+                    else float("nan")
+                ),
+            }
+        )
+    return pd.DataFrame(rows, columns=PEAK_PHASE_COLUMNS)
+
+
 def _lag_table(minute: pd.DataFrame, gap_min: float, max_lag: int = 30) -> pd.DataFrame:
     """Correlation versus telemetry lag; positive lag means photometry leads."""
     table = minute.copy()
@@ -340,6 +418,9 @@ def build_report(
     frame["residual"] = residual
     observed_min = _observed_minutes(frame.loc[valid, "time_min"].to_numpy())
     peak_rate = len(peaks) / observed_min if observed_min > 0 else float("nan")
+    peak_phases = _peak_phase_table(frame, valid, peaks, pre_min, post_min, gap_min)
+    pre_phase = peak_phases.iloc[0]
+    post_phase = peak_phases.iloc[1]
 
     early_bins = _bin_table(frame, 10, gap_min, early_end, gap_min)
     corr_temp, _ = _finite_corr(early_bins["dff"], early_bins["temp"])
@@ -379,6 +460,13 @@ def build_report(
         "peak_min_prominence": prominence,
         "peak_count": int(len(peaks)),
         "peak_rate_per_min": peak_rate,
+        "peak_observed_min_pre": float(pre_phase["observed_min"]),
+        "peak_count_pre": int(pre_phase["peak_count"]),
+        "peak_rate_pre_per_min": float(pre_phase["peak_rate_per_min"]),
+        "peak_observed_min_post": float(post_phase["observed_min"]),
+        "peak_count_post": int(post_phase["peak_count"]),
+        "peak_rate_post_per_min": float(post_phase["peak_rate_per_min"]),
+        "peak_amplitude_post_mean": float(post_phase["mean_amplitude"]),
         "sigma": sigma,
         "dff_late_slope_per_min": dff_late_slope,
         "reference_late_slope_per_min": reference_late_slope,
@@ -405,6 +493,7 @@ def build_report(
         bins=bins,
         peaks=peaks,
         lag=_lag_table(lag_minute, gap_min),
+        peak_phases=peak_phases,
     )
 
 

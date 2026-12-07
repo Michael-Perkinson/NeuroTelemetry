@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.core.export.photometry_report_graphs import (
     _envelope,
@@ -199,3 +200,147 @@ def test_report_html_escapes_source_provenance(tmp_path: Path) -> None:
     assert "C:/A&amp;B/" in text
     assert "&lt;img src=x" in text
     assert "<img src=x" not in text
+
+
+def _noisy_frame(
+    spikes: dict[float, float],
+    *,
+    outage: tuple[float, float] | None = None,
+    telemetry: bool = True,
+) -> pd.DataFrame:
+    """One-second samples with small noise and spikes at exact minute marks."""
+    seconds: np.ndarray = np.arange(-120 * 60, 360 * 60, dtype=float)
+    minutes = seconds / 60.0
+    rng = np.random.default_rng(0)
+    dff = rng.normal(0.0, 0.01, size=seconds.size)
+    for at, height in spikes.items():
+        dff[np.argmin(np.abs(minutes - at))] += height
+    frame = pd.DataFrame({"TimeRel": seconds, "dFoF_465": dff})
+    if telemetry:
+        frame["Temp"] = np.where(minutes < 0, 36.0, 37.0)
+        frame["Activity"] = 5.0
+    if outage is not None:
+        frame = frame[~((minutes >= outage[0]) & (minutes < outage[1]))]
+    return frame.reset_index(drop=True)
+
+
+def _phase(report, name: str) -> pd.Series:
+    table = report.peak_phases.set_index("phase")
+    return table.loc[name]
+
+
+def test_peak_phases_split_counts_rates_and_post_amplitude() -> None:
+    spikes = {-60.0: 1.0, -30.0: 1.0, 10.0: 2.0, 100.0: 2.0, 200.0: 3.0}
+    report = build_report(_noisy_frame(spikes), pre_min=120, post_min=360)
+    pre = _phase(report, "pre")
+    post = _phase(report, "post")
+
+    assert int(pre["peak_count"]) == 2
+    assert int(post["peak_count"]) == 3
+    assert report.summary["peak_count"] == 5
+    assert pre["observed_min"] == pytest.approx(117.5, abs=0.05)
+    assert post["observed_min"] == pytest.approx(357.5, abs=0.05)
+    assert pre["peak_rate_per_min"] == pytest.approx(2 / pre["observed_min"])
+    assert post["peak_rate_per_min"] == pytest.approx(3 / post["observed_min"])
+    expected_post = report.peaks.loc[report.peaks["time_min"] > 0, "amplitude"]
+    assert post["mean_amplitude"] == pytest.approx(float(expected_post.mean()))
+    assert post["mean_amplitude"] == pytest.approx(7 / 3, rel=0.05)
+
+    summary = report.summary
+    assert summary["peak_count_pre"] == 2
+    assert summary["peak_count_post"] == 3
+    assert summary["peak_rate_pre_per_min"] == pre["peak_rate_per_min"]
+    assert summary["peak_rate_post_per_min"] == post["peak_rate_per_min"]
+    assert summary["peak_observed_min_pre"] == pre["observed_min"]
+    assert summary["peak_observed_min_post"] == post["observed_min"]
+    assert summary["peak_amplitude_post_mean"] == post["mean_amplitude"]
+
+
+def test_peak_phase_rate_uses_observed_not_nominal_minutes() -> None:
+    spikes = {50.0: 1.0, 200.0: 1.0}
+    report = build_report(
+        _noisy_frame(spikes, outage=(100.0, 160.0)), pre_min=120, post_min=360
+    )
+    post = _phase(report, "post")
+    assert int(post["peak_count"]) == 2
+    assert post["observed_min"] == pytest.approx(297.5, abs=0.05)
+    assert post["peak_rate_per_min"] == pytest.approx(2 / 297.5, rel=1e-3)
+    assert post["window_end_min"] - post["window_start_min"] == 357.5
+
+
+def test_peak_phase_boundaries_exclude_injection_gap() -> None:
+    spikes = {-3.0: 1.0, -1.0: 50.0, 1.0: 50.0, 3.0: 1.0}
+    report = build_report(_noisy_frame(spikes), pre_min=120, post_min=360)
+    assert int(_phase(report, "pre")["peak_count"]) == 1
+    assert int(_phase(report, "post")["peak_count"]) == 1
+    assert (report.peaks["time_min"].abs() >= 2.5).all()
+    assert _phase(report, "pre")["window_end_min"] == -2.5
+    assert _phase(report, "post")["window_start_min"] == 2.5
+
+
+def test_peak_phases_with_no_peaks_report_zero_rate_and_nan_amplitude() -> None:
+    report = build_report(_noisy_frame({}), pre_min=120, post_min=360)
+    for name in ("pre", "post"):
+        phase = _phase(report, name)
+        assert int(phase["peak_count"]) == 0
+        assert phase["peak_rate_per_min"] == 0.0
+        assert np.isnan(phase["mean_amplitude"])
+    assert np.isnan(report.summary["peak_amplitude_post_mean"])
+
+
+def test_missing_post_phase_has_nan_rate_not_zero() -> None:
+    report = build_report(_frame(), pre_min=120, post_min=1, gap_min=2.5)
+    post = _phase(report, "post")
+    assert post["observed_min"] == 0.0
+    assert int(post["peak_count"]) == 0
+    assert np.isnan(post["peak_rate_per_min"])
+    assert np.isnan(report.summary["peak_rate_post_per_min"])
+
+
+def test_export_writes_workbook_with_every_bin_width(tmp_path: Path) -> None:
+    report = build_report(_frame(), pre_min=120, post_min=360, gap_min=2.5)
+    paths = export_report_bundle(report, tmp_path / "report")
+    workbook = paths["workbook"]
+    assert workbook == tmp_path / "report" / "binned_report.xlsx"
+    assert workbook.parent == paths["html"].parent
+    sheets = pd.read_excel(workbook, sheet_name=None)
+    assert list(sheets) == [
+        "Bins 15 min",
+        "Bins 30 min",
+        "Bins 60 min",
+        "Peak phases",
+        "Notes",
+    ]
+    for width in (15, 30, 60):
+        pd.testing.assert_frame_equal(
+            sheets[f"Bins {width} min"],
+            report.bins[width],
+            check_dtype=False,
+        )
+    assert list(sheets["Peak phases"]["phase"]) == ["pre", "post"]
+    phases_csv = pd.read_csv(paths["peak_phases_csv"])
+    assert list(phases_csv.columns) == list(report.peak_phases.columns)
+    html = paths["html"].read_text(encoding="utf-8")
+    assert "Peaks by injection phase" in html
+    assert "binned_report.xlsx" in html
+    summary = pd.read_csv(paths["summary_csv"])
+    assert {"peak_count_pre", "peak_count_post", "peak_amplitude_post_mean"} <= set(
+        summary.columns
+    )
+
+
+def test_workbook_handles_missing_telemetry_and_empty_bins(tmp_path: Path) -> None:
+    report = build_report(_noisy_frame({}, telemetry=False), pre_min=120, post_min=360)
+    assert report.bins[60]["temp"].isna().all()
+    paths = export_report_bundle(report, tmp_path / "report")
+    sheet = pd.read_excel(paths["workbook"], sheet_name="Bins 60 min")
+    assert sheet["temp"].isna().all()
+    assert sheet["activity"].isna().all()
+    assert (sheet["n"] > 0).all()
+
+    short = build_report(_frame(), pre_min=120, post_min=1, gap_min=2.5)
+    short.bins[15] = short.bins[15].iloc[0:0]
+    paths = export_report_bundle(short, tmp_path / "short")
+    empty = pd.read_excel(paths["workbook"], sheet_name="Bins 15 min")
+    assert empty.empty
+    assert list(empty.columns) == list(short.bins[15].columns)
