@@ -69,6 +69,15 @@ crossing an outage or margin is not treated as fully covered.
       photometry data, i.e. coverage). Bins crossing the injection gap are split
       around it, empty bins are omitted, and missing telemetry leaves `temp` /
       `activity` blank. No interpolation is added.
+    - `aligned_trace.csv`: one sample-level row per aligned photometry timestamp
+      (duplicate timestamps are averaged), with time relative to injection in
+      seconds/minutes (`time_rel_s`, `time_rel_min`), raw and baseline-relative
+      dF/F (`dff_465_raw`, `dff_465_baseline_relative`), raw and baseline-relative
+      temperature (`temp_raw_c`, `temp_baseline_relative_c`), and activity.
+      Temperature and activity are interpolated onto photometry timestamps; this
+      file is unbinned for inspecting peaks and
+      plotting traces. The HTML report links to it. Existing binned exports are
+      unchanged.
     - `binned_30min.csv`, `peaks.csv`, `lag.csv`: unchanged tables.
     - `peak_phases.csv`: the peak phase table (same as the `Peak phases`
       sheet).

@@ -489,7 +489,17 @@ def build_report(
 
     return PhotometryReport(
         summary=summary,
-        series=frame[["time_min", "dff", "temp", "activity", "residual"]].copy(),
+        series=frame[
+            [
+                "time_min",
+                "dff_raw",
+                "dff",
+                "temp_raw",
+                "temp",
+                "activity",
+                "residual",
+            ]
+        ].copy(),
         bins=bins,
         peaks=peaks,
         lag=_lag_table(lag_minute, gap_min),

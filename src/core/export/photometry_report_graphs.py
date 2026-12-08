@@ -366,6 +366,8 @@ th {{ background: #f0f4f8; }}
 {figures}
 <h2>30-minute bins</h2>{bins_html}
 <p>All 15-, 30- and 60-minute bins are in <code>{WORKBOOK_NAME}</code>.</p>
+<p>Sample-aligned, unbinned trace values are in
+<a href="aligned_trace.csv">aligned_trace.csv</a>.</p>
 <h2>Peaks by injection phase</h2>{phases_html}
 <p>{escape(PHASE_METHOD_TEXT)}</p>
 <p>{escape(PEAK_METHOD_TEXT)}</p>
@@ -422,6 +424,19 @@ def export_report_bundle(report: PhotometryReport, folder: Path) -> dict[str, Pa
     (folder / "summary.json").write_text(
         report_frame.to_json(orient="records", indent=2), encoding="utf-8"
     )
+    trace_csv = pd.DataFrame(
+        {
+            "time_rel_s": report.series["time_min"] * 60.0,
+            "time_rel_min": report.series["time_min"],
+            "dff_465_raw": report.series["dff_raw"],
+            "dff_465_baseline_relative": report.series["dff"],
+            "temp_raw_c": report.series["temp_raw"],
+            "temp_baseline_relative_c": report.series["temp"],
+            "activity": report.series["activity"],
+        }
+    )
+    trace_csv_path = folder / "aligned_trace.csv"
+    trace_csv.to_csv(trace_csv_path, index=False)
     report.bins[30].to_csv(folder / "binned_30min.csv", index=False)
     report.peaks.to_csv(folder / "peaks.csv", index=False)
     phases_path = folder / PEAK_PHASES_NAME
@@ -436,5 +451,6 @@ def export_report_bundle(report: PhotometryReport, folder: Path) -> dict[str, Pa
         "html": html,
         "workbook": workbook,
         "peak_phases_csv": phases_path,
+        "aligned_trace_csv": trace_csv_path,
         **figures,
     }

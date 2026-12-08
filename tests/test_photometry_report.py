@@ -63,6 +63,35 @@ def test_export_report_bundle_writes_tables_figures_and_html(tmp_path: Path) -> 
     assert {"metric", "value"} <= set(table.columns)
 
 
+def test_report_bundle_exports_sample_level_aligned_trace_csv(tmp_path: Path) -> None:
+    seconds = np.arange(-600.0, 600.0, 30.0)
+    minutes = seconds / 60.0
+    frame = pd.DataFrame(
+        {
+            "TimeRel": seconds,
+            "dFoF_465": np.where(minutes < 0, 1.0, 2.5),
+            "Temp": np.where(minutes < 0, 36.0, 37.5),
+            "Activity": np.arange(len(seconds), dtype=float),
+        }
+    )
+    report = build_report(frame, pre_min=10, post_min=10, gap_min=2.5)
+    paths = export_report_bundle(report, tmp_path / "report")
+
+    assert paths["aligned_trace_csv"].is_file()
+    trace = pd.read_csv(paths["aligned_trace_csv"])
+    assert len(trace) == len(seconds)
+    assert trace["time_rel_s"].tolist() == seconds.tolist()
+    assert trace["time_rel_min"].tolist() == minutes.tolist()
+    post_sample = trace.loc[trace["time_rel_s"] == 30.0].iloc[0]
+    assert post_sample["dff_465_raw"] == 2.5
+    assert post_sample["dff_465_baseline_relative"] == 1.5
+    assert post_sample["temp_raw_c"] == 37.5
+    assert post_sample["temp_baseline_relative_c"] == 1.5
+    assert post_sample["activity"] == 21.0
+    html = paths["html"].read_text(encoding="utf-8")
+    assert 'href="aligned_trace.csv"' in html
+
+
 def test_lag_positive_means_photometry_leads() -> None:
     minutes = np.arange(-120.0, 360.0, 1.0)
     dff = np.zeros_like(minutes)
