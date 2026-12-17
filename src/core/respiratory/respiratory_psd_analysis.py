@@ -635,76 +635,33 @@ def export_ttot_traces(
     log(f"Ttot traces exported ({n} windows): {output_folder}")
 
 
-def analyze_ttot_psd(
+def _process_psd_segments(
     window_periods: dict[str, list[dict[str, Any]]],
-    output_folder: Path,
-    log=print,
-    resample_hz: float = DEFAULT_PSD_RESAMPLE_HZ,
-    segment_seconds: float = DEFAULT_PSD_SEGMENT_SECONDS,
-    end_trim_samples: int = DEFAULT_PSD_END_TRIM_SAMPLES,
-    welch_windows: int = DEFAULT_PSD_WELCH_WINDOWS,
-    overlap_fraction: float = DEFAULT_PSD_OVERLAP_FRACTION,
-    nfft: int = DEFAULT_PSD_NFFT,
-    smooth_nperseg: int = DEFAULT_PSD_SMOOTH_NPERSEG,
-    auc_band_hz: float = DEFAULT_PSD_AUC_BAND_HZ,
+    resample_hz: float,
+    segment_seconds: float,
+    end_trim_samples: int,
+    overlap_fraction: float,
+    nfft: int,
+    primary_nperseg: int,
+    comparison_nperseg: int,
 ) -> dict[str, Any]:
-    """Compute Ttot variability PSD per behavioural window (Bourdillon / Nico).
-
-    Pipeline per valid period:
-      1. Build breath-by-breath Ttot series from peak_times.
-      2. Trim first and last `end_trim_samples` breaths from each period to
-         remove edge instability (Nico: 10 samples each end).
-      3. Split trimmed trace into contiguous `segment_seconds` segments;
-         discard any period shorter than one full segment.
-      4. Resample each segment at `resample_hz` Hz via cubic spline.
-      5. Welch PSD: fixed `smooth_nperseg`-sample window, 50% overlap,
-         nfft=2048 zero-padding, mean subtracted inline (Nico approach).
-         No HP filter or detrend — edge trimming handles stationarity.
-      6. Average PSDs across all segments per window → representative PSD.
-      7. Extract fmax, PSDmax, AUC (±`auc_band_hz` Hz) from the mean PSD.
-
-    Writes CSV outputs to `output_folder` and returns DataFrames for export.
-    """
-    (
-        end_trim_samples,
-        nfft,
-        welch_windows,
-        primary_nperseg,
-        comparison_nperseg,
-    ) = _validate_psd_settings(
-        resample_hz,
-        segment_seconds,
-        end_trim_samples,
-        welch_windows,
-        overlap_fraction,
-        nfft,
-        smooth_nperseg,
-        auc_band_hz,
-    )
-    output_folder.mkdir(parents=True, exist_ok=True)
-
+    """Prepare periods and compute accepted segment-level PSD results."""
     segment_rows: list[dict[str, Any]] = []
     segment_psd_frames: list[pd.DataFrame] = []
     comparison_segment_psd_frames: list[pd.DataFrame] = []
     resampled_trace_frames: list[pd.DataFrame] = []
-    per_window_psd_frames: list[pd.DataFrame] = []
-    comparison_per_window_psd_frames: list[pd.DataFrame] = []
     rejection_rows: list[dict[str, Any]] = []
-
     pooled_psd_arrays: list[np.ndarray] = []
     pooled_freq_hz: np.ndarray | None = None
     window_psd_lookup: dict[str, list[np.ndarray]] = {}
     comparison_window_psd_lookup: dict[str, list[np.ndarray]] = {}
-    per_window_metrics: dict[str, dict[str, float]] = {}
     window_drift_flags: dict[str, bool] = {}
-
     total_candidate_segments = 0
 
     for window_key, periods in window_periods.items():
         window_psd_lookup.setdefault(window_key, [])
         comparison_window_psd_lookup.setdefault(window_key, [])
         window_drift_flags.setdefault(window_key, False)
-
         for period_idx, period in enumerate(periods, start=1):
             period_name = period.get("name", f"Period_{period_idx}")
             prepared = _prepare_period_segments(
@@ -723,9 +680,7 @@ def analyze_ttot_psd(
                 )
                 continue
             trace_df, segment_bounds, period_duration, n_raw_breaths = prepared
-
             total_candidate_segments += len(segment_bounds)
-
             for segment_idx, (segment_start, segment_end) in enumerate(
                 segment_bounds, start=1
             ):
@@ -750,16 +705,13 @@ def analyze_ttot_psd(
                         )
                     )
                     continue
-
                 resampled_ttot = resampled_df["Ttot_s"].to_numpy(dtype=float)
                 drift_r2 = _segment_drift_r2(
-                    resampled_df["SegmentTime_s"].to_numpy(dtype=float),
-                    resampled_ttot,
+                    resampled_df["SegmentTime_s"].to_numpy(dtype=float), resampled_ttot
                 )
                 drift_dominated = drift_r2 > DEFAULT_PSD_DRIFT_R2_THRESHOLD
                 if drift_dominated:
                     window_drift_flags[window_key] = True
-
                 freq_hz, psd = _compute_welch_psd(
                     signal=resampled_ttot,
                     resample_hz=resample_hz,
@@ -769,10 +721,8 @@ def analyze_ttot_psd(
                 )
                 if freq_hz.size == 0 or psd.size == 0:
                     continue
-
                 if pooled_freq_hz is None:
                     pooled_freq_hz = freq_hz
-
                 comparison_freq_hz, comparison_psd = _compute_welch_psd(
                     signal=resampled_ttot,
                     resample_hz=resample_hz,
@@ -780,17 +730,14 @@ def analyze_ttot_psd(
                     overlap_fraction=overlap_fraction,
                     nfft=nfft,
                 )
-
                 window_psd_lookup[window_key].append(psd)
                 comparison_window_psd_lookup[window_key].append(comparison_psd)
                 pooled_psd_arrays.append(psd)
-
                 trace_export = resampled_df.copy()
                 trace_export.insert(0, "SegmentIndex", segment_idx)
                 trace_export.insert(0, "Period", period_name)
                 trace_export.insert(0, "Window", window_key)
                 resampled_trace_frames.append(trace_export)
-
                 segment_psd_frames.append(
                     _segment_psd_frame(
                         window_key, period_name, segment_idx, freq_hz, psd
@@ -805,7 +752,6 @@ def analyze_ttot_psd(
                         comparison_psd,
                     )
                 )
-
                 breath_times = trace_df["TimeOfBreath_s"]
                 segment_rows.append(
                     {
@@ -828,13 +774,38 @@ def analyze_ttot_psd(
                         "DriftDominated": drift_dominated,
                     }
                 )
+    return {
+        "segment_rows": segment_rows,
+        "segment_psd_frames": segment_psd_frames,
+        "comparison_segment_psd_frames": comparison_segment_psd_frames,
+        "resampled_trace_frames": resampled_trace_frames,
+        "rejection_rows": rejection_rows,
+        "pooled_psd_arrays": pooled_psd_arrays,
+        "pooled_freq_hz": pooled_freq_hz,
+        "window_psd_lookup": window_psd_lookup,
+        "comparison_window_psd_lookup": comparison_window_psd_lookup,
+        "window_drift_flags": window_drift_flags,
+        "total_candidate_segments": total_candidate_segments,
+    }
 
+
+def _aggregate_psd_windows(
+    window_psd_lookup: dict[str, list[np.ndarray]],
+    comparison_window_psd_lookup: dict[str, list[np.ndarray]],
+    pooled_freq_hz: np.ndarray | None,
+    auc_band_hz: float,
+) -> tuple[list[pd.DataFrame], list[pd.DataFrame], dict[str, dict[str, float]]]:
+    """Create window-level PSD curves and metrics from accepted segment PSDs."""
+    per_window_psd_frames: list[pd.DataFrame] = []
+    comparison_per_window_psd_frames: list[pd.DataFrame] = []
+    per_window_metrics: dict[str, dict[str, float]] = {}
+    for window_key, window_psds in window_psd_lookup.items():
         window_curve, comparison_window_curve, metrics = _aggregate_window_psds(
-            window_key=window_key,
-            pooled_freq_hz=pooled_freq_hz,
-            window_psds=window_psd_lookup[window_key],
-            comparison_window_psds=comparison_window_psd_lookup[window_key],
-            auc_band_hz=auc_band_hz,
+            window_key,
+            pooled_freq_hz,
+            window_psds,
+            comparison_window_psd_lookup[window_key],
+            auc_band_hz,
         )
         if (
             window_curve is not None
@@ -844,40 +815,63 @@ def analyze_ttot_psd(
             per_window_psd_frames.append(window_curve)
             comparison_per_window_psd_frames.append(comparison_window_curve)
             per_window_metrics[window_key] = metrics
+    return per_window_psd_frames, comparison_per_window_psd_frames, per_window_metrics
 
-    # Nico found peaks at ~0.02 Hz and ~1 Hz in this mouse data.
-    # Flag anything at DC (0 Hz exactly) or approaching Nyquist.
-    _FMAX_HIGH_WARN = _fmax_high_warn_hz(resample_hz)
+
+def _export_psd_results(
+    output_folder: Path,
+    log,
+    resample_hz: float,
+    segment_seconds: float,
+    end_trim_samples: int,
+    welch_windows: int,
+    overlap_fraction: float,
+    nfft: int,
+    primary_nperseg: int,
+    comparison_nperseg: int,
+    auc_band_hz: float,
+    segments: dict[str, Any],
+    per_window_psd_frames: list[pd.DataFrame],
+    comparison_per_window_psd_frames: list[pd.DataFrame],
+    per_window_metrics: dict[str, dict[str, float]],
+) -> dict[str, Any]:
+    """Build result tables and write the established CSV and workbook exports."""
+    high_warn_hz = _fmax_high_warn_hz(resample_hz)
     suspicious = {
-        k: m["fmax"]
-        for k, m in per_window_metrics.items()
-        if m["fmax"] == 0.0 or m["fmax"] > _FMAX_HIGH_WARN
+        key: metrics["fmax"]
+        for key, metrics in per_window_metrics.items()
+        if metrics["fmax"] == 0.0 or metrics["fmax"] > high_warn_hz
     }
     if suspicious:
-        lines = ", ".join(f"{k}: {v:.4f} Hz" for k, v in suspicious.items())
+        lines = ", ".join(f"{key}: {value:.4f} Hz" for key, value in suspicious.items())
         log(
             f"WARNING — fmax at DC or near Nyquist for: {lines}. "
             "Check PSD curve manually."
         )
-
-    segment_summary_df = pd.DataFrame(segment_rows, columns=SEGMENT_SUMMARY_COLUMNS)
-    per_segment_psd_df = _concat_or_empty(segment_psd_frames, SEGMENT_PSD_COLUMNS)
+    segment_summary_df = pd.DataFrame(
+        segments["segment_rows"], columns=SEGMENT_SUMMARY_COLUMNS
+    )
+    per_segment_psd_df = _concat_or_empty(
+        segments["segment_psd_frames"], SEGMENT_PSD_COLUMNS
+    )
     comparison_per_segment_psd_df = _concat_or_empty(
-        comparison_segment_psd_frames, SEGMENT_PSD_COLUMNS
+        segments["comparison_segment_psd_frames"], SEGMENT_PSD_COLUMNS
     )
     resampled_traces_df = _concat_or_empty(
-        resampled_trace_frames, RESAMPLED_TRACE_COLUMNS
+        segments["resampled_trace_frames"], RESAMPLED_TRACE_COLUMNS
     )
     per_window_psd_df = _concat_or_empty(per_window_psd_frames, WINDOW_PSD_COLUMNS)
     comparison_per_window_psd_df = _concat_or_empty(
         comparison_per_window_psd_frames, WINDOW_PSD_COLUMNS
     )
     pooled_psd_df = (
-        _psd_curve_table("", "", pooled_freq_hz, pooled_psd_arrays)
-        if pooled_freq_hz is not None and pooled_psd_arrays
+        _psd_curve_table(
+            "", "", segments["pooled_freq_hz"], segments["pooled_psd_arrays"]
+        )
+        if segments["pooled_freq_hz"] is not None and segments["pooled_psd_arrays"]
         else pd.DataFrame(columns=["Frequency_Hz", "PSD"])
     )
-
+    rejection_rows = segments["rejection_rows"]
     rejection_df = (
         pd.DataFrame(rejection_rows)
         if rejection_rows
@@ -891,7 +885,6 @@ def analyze_ttot_psd(
         f"Ttot PSD: {len(rejection_df)} periods/segments rejected — "
         "see ttot_psd_rejected.csv"
     )
-
     _write_csvs(
         output_folder,
         {
@@ -904,13 +897,10 @@ def analyze_ttot_psd(
             "ttot_resampled_segments.csv": resampled_traces_df,
         },
     )
-
-    kept_segments = len(segment_summary_df)
     log(
-        f"Ttot PSD: {kept_segments} / {total_candidate_segments} "
+        f"Ttot PSD: {len(segment_summary_df)} / {segments['total_candidate_segments']} "
         f"candidate {segment_seconds:.0f}s segments used."
     )
-
     config = {
         "Metric": PSD_METRIC,
         "AnalysisID": analysis_id,
@@ -932,7 +922,7 @@ def analyze_ttot_psd(
         "AUCBandStatus": PSD_AUC_BAND_STATUS,
     }
     window_metrics_df = _psd_metrics_summary_table(
-        per_window_metrics, resample_hz, primary_nperseg, window_drift_flags
+        per_window_metrics, resample_hz, primary_nperseg, segments["window_drift_flags"]
     )
     window_metrics_df.insert(0, "AnalysisID", analysis_id)
     window_metrics_df.to_csv(output_folder / "ttot_psd_window_metrics.csv", index=False)
@@ -946,7 +936,6 @@ def analyze_ttot_psd(
         comparison_per_window_psd_df=comparison_per_window_psd_df,
         log=log,
     )
-
     return {
         "config": config,
         "segment_summary": segment_summary_df,
@@ -960,6 +949,74 @@ def analyze_ttot_psd(
         "window_metrics": window_metrics_df,
         "rejection_log": rejection_df,
     }
+
+
+def analyze_ttot_psd(
+    window_periods: dict[str, list[dict[str, Any]]],
+    output_folder: Path,
+    log=print,
+    resample_hz: float = DEFAULT_PSD_RESAMPLE_HZ,
+    segment_seconds: float = DEFAULT_PSD_SEGMENT_SECONDS,
+    end_trim_samples: int = DEFAULT_PSD_END_TRIM_SAMPLES,
+    welch_windows: int = DEFAULT_PSD_WELCH_WINDOWS,
+    overlap_fraction: float = DEFAULT_PSD_OVERLAP_FRACTION,
+    nfft: int = DEFAULT_PSD_NFFT,
+    smooth_nperseg: int = DEFAULT_PSD_SMOOTH_NPERSEG,
+    auc_band_hz: float = DEFAULT_PSD_AUC_BAND_HZ,
+) -> dict[str, Any]:
+    """Compute Ttot variability PSD per behavioural window and export results."""
+    (
+        end_trim_samples,
+        nfft,
+        welch_windows,
+        primary_nperseg,
+        comparison_nperseg,
+    ) = _validate_psd_settings(
+        resample_hz,
+        segment_seconds,
+        end_trim_samples,
+        welch_windows,
+        overlap_fraction,
+        nfft,
+        smooth_nperseg,
+        auc_band_hz,
+    )
+    output_folder.mkdir(parents=True, exist_ok=True)
+    segments = _process_psd_segments(
+        window_periods,
+        resample_hz,
+        segment_seconds,
+        end_trim_samples,
+        overlap_fraction,
+        nfft,
+        primary_nperseg,
+        comparison_nperseg,
+    )
+    per_window_psd_frames, comparison_per_window_psd_frames, per_window_metrics = (
+        _aggregate_psd_windows(
+            segments["window_psd_lookup"],
+            segments["comparison_window_psd_lookup"],
+            segments["pooled_freq_hz"],
+            auc_band_hz,
+        )
+    )
+    return _export_psd_results(
+        output_folder=output_folder,
+        log=log,
+        resample_hz=resample_hz,
+        segment_seconds=segment_seconds,
+        end_trim_samples=end_trim_samples,
+        welch_windows=welch_windows,
+        overlap_fraction=overlap_fraction,
+        nfft=nfft,
+        primary_nperseg=primary_nperseg,
+        comparison_nperseg=comparison_nperseg,
+        auc_band_hz=auc_band_hz,
+        segments=segments,
+        per_window_psd_frames=per_window_psd_frames,
+        comparison_per_window_psd_frames=comparison_per_window_psd_frames,
+        per_window_metrics=per_window_metrics,
+    )
 
 
 def _save_psd_summary_figure(fig, output_folder: Path) -> tuple[Path, Path]:
