@@ -81,8 +81,16 @@ crossing an outage or margin is not treated as fully covered.
       The file covers every aligned sample, including the handling window around
       the injection and any samples outside `-pre_min`/`post_min`, so
       `in_injection_gap` and `in_analysis_window` flag which rows the rest of the
-      report uses: filter to `in_analysis_window` to match the binned outputs and
-      to keep the injection artefact out of a plotted trace.
+      report uses: `in_injection_gap` is true only when `abs(time_rel_min) <
+      gap_min`; `in_analysis_window` covers `-pre_min <= time_rel_min <
+      post_min`, excluding the injection gap. Thus samples exactly at `±gap_min`
+      are not gap samples, while `-pre_min` is included and `post_min` is
+      excluded. Filter to `in_analysis_window` to select the report's sample
+      window and keep the injection artefact out of a plotted trace. Binned
+      tables aggregate floor-minute means over half-open intervals, so the
+      sample exactly at `-gap_min` is flagged in the trace but excluded from
+      the pre-gap bin ending at `-gap_min`; sample flags and bin membership can
+      therefore differ at that boundary.
     - `binned_30min.csv`, `peaks.csv`, `lag.csv`: unchanged tables.
     - `peak_phases.csv`: the peak phase table (same as the `Peak phases`
       sheet).

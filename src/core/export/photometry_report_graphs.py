@@ -430,7 +430,7 @@ def export_report_bundle(report: PhotometryReport, folder: Path) -> dict[str, Pa
     post_min = float(report.summary.get("post_min", float("nan")))
     in_injection_gap = time_min.abs() < gap_min
     in_analysis_window = (
-        time_min.between(-pre_min, post_min, inclusive="both") & ~in_injection_gap
+        time_min.ge(-pre_min) & time_min.lt(post_min) & ~in_injection_gap
     )
     trace_csv = pd.DataFrame(
         {
