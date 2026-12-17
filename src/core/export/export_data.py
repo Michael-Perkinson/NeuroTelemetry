@@ -2,7 +2,7 @@ import os
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -210,13 +210,15 @@ def export_binned_data_to_excel(
     output_folder.mkdir(parents=True, exist_ok=True)
     out_file = output_folder / excel_filename
     descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{out_file.stem}.", suffix=".xlsx", dir=output_folder
+        prefix=".nt-", suffix=".xlsx", dir=output_folder
     )
-    os.close(descriptor)
     temporary_file = Path(temporary_name)
 
     try:
-        with pd.ExcelWriter(temporary_file, engine="openpyxl") as writer:
+        with (
+            os.fdopen(descriptor, "w+b") as handle,
+            pd.ExcelWriter(cast(Any, handle), engine="openpyxl") as writer,
+        ):
             # Peaks + signals (same sheet as before)
             peaks_binned.to_excel(
                 writer, sheet_name="Binned Data", index=False, startrow=0

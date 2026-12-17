@@ -13,6 +13,25 @@ from src.core.export import export_data
 
 
 class TestExcelExportSafety(unittest.TestCase):
+    def test_workbook_save_failure_preserves_destination_and_removes_temporary_file(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            destination = self._export(folder, pd.DataFrame({"Value": [1]}))
+            old_contents = destination.read_bytes()
+            failure = OSError("out of space")
+
+            with (
+                patch("openpyxl.Workbook.save", side_effect=failure),
+                self.assertRaisesRegex(OSError, "out of space") as raised,
+            ):
+                self._export(folder, pd.DataFrame({"Value": [2]}))
+
+            self.assertIs(raised.exception, failure)
+            self.assertEqual(destination.read_bytes(), old_contents)
+            self.assertEqual(list(folder.iterdir()), [destination])
+
     def _export(self, folder: Path, raw: pd.DataFrame) -> Path:
         export_data.export_binned_data_to_excel(
             folder,
