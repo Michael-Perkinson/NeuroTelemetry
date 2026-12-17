@@ -401,6 +401,35 @@ def _psd_curve_table(
     return pd.DataFrame(data)
 
 
+def _aggregate_window_psds(
+    window_key: str,
+    pooled_freq_hz: np.ndarray | None,
+    window_psds: list[np.ndarray],
+    comparison_window_psds: list[np.ndarray],
+    auc_band_hz: float,
+) -> tuple[pd.DataFrame | None, pd.DataFrame | None, dict[str, float] | None]:
+    """Aggregate accepted segment PSDs into window curves and metrics."""
+    if pooled_freq_hz is None or not window_psds:
+        return None, None, None
+
+    per_window_psd = _psd_curve_table(
+        key_name="Window",
+        key_value=window_key,
+        freq_hz=pooled_freq_hz,
+        psd_arrays=window_psds,
+    )
+    mean_psd = np.mean(np.vstack(window_psds), axis=0)
+    metrics = _extract_psd_metrics(pooled_freq_hz, mean_psd, auc_band_hz)
+    metrics["n_segments"] = len(window_psds)
+    comparison_per_window_psd = _psd_curve_table(
+        key_name="Window",
+        key_value=window_key,
+        freq_hz=pooled_freq_hz,
+        psd_arrays=comparison_window_psds,
+    )
+    return per_window_psd, comparison_per_window_psd, metrics
+
+
 def _psd_metrics_summary_table(
     per_window_metrics: dict[str, dict[str, float]],
     resample_hz: float,
@@ -800,28 +829,21 @@ def analyze_ttot_psd(
                     }
                 )
 
-        if pooled_freq_hz is not None and window_psd_lookup[window_key]:
-            window_psds = window_psd_lookup[window_key]
-            window_mean_psd = np.mean(np.vstack(window_psds), axis=0)
-            per_window_psd_frames.append(
-                _psd_curve_table(
-                    key_name="Window",
-                    key_value=window_key,
-                    freq_hz=pooled_freq_hz,
-                    psd_arrays=window_psds,
-                )
-            )
-            metrics = _extract_psd_metrics(pooled_freq_hz, window_mean_psd, auc_band_hz)
-            metrics["n_segments"] = len(window_psds)
+        window_curve, comparison_window_curve, metrics = _aggregate_window_psds(
+            window_key=window_key,
+            pooled_freq_hz=pooled_freq_hz,
+            window_psds=window_psd_lookup[window_key],
+            comparison_window_psds=comparison_window_psd_lookup[window_key],
+            auc_band_hz=auc_band_hz,
+        )
+        if (
+            window_curve is not None
+            and comparison_window_curve is not None
+            and metrics is not None
+        ):
+            per_window_psd_frames.append(window_curve)
+            comparison_per_window_psd_frames.append(comparison_window_curve)
             per_window_metrics[window_key] = metrics
-            comparison_per_window_psd_frames.append(
-                _psd_curve_table(
-                    key_name="Window",
-                    key_value=window_key,
-                    freq_hz=pooled_freq_hz,
-                    psd_arrays=comparison_window_psd_lookup[window_key],
-                )
-            )
 
     # Nico found peaks at ~0.02 Hz and ~1 Hz in this mouse data.
     # Flag anything at DC (0 Hz exactly) or approaching Nyquist.
