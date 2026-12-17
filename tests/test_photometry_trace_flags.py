@@ -23,9 +23,10 @@ def test_trace_csv_flags_match_analysis_window_boundaries(tmp_path) -> None:
 
     assert trace["time_rel_min"].tolist() == minutes.tolist()
     assert trace["in_injection_gap"].tolist() == (np.abs(minutes) < 2.5).tolist()
-    assert trace["in_analysis_window"].tolist() == (
-        (minutes >= -10) & (minutes < 10) & (np.abs(minutes) >= 2.5)
-    ).tolist()
+    assert (
+        trace["in_analysis_window"].tolist()
+        == ((minutes >= -10) & (minutes < 10) & (np.abs(minutes) >= 2.5)).tolist()
+    )
 
     for boundary in (-2.5, 2.5):
         row = trace.loc[trace["time_rel_min"] == boundary].iloc[0]
