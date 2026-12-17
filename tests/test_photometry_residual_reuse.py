@@ -39,8 +39,10 @@ def test_build_report_reuses_residual_for_peak_detection(monkeypatch) -> None:
     assert rolling_calls == 2
 
     trace = report.series
-    valid = (trace["time_min"] >= -120.0) & (trace["time_min"] < 360.0) & (
-        trace["time_min"].abs() >= 2.5
+    valid = (
+        (trace["time_min"] >= -120.0)
+        & (trace["time_min"] < 360.0)
+        & (trace["time_min"].abs() >= 2.5)
     )
     expected = np.full(len(trace), np.nan)
     positions = np.flatnonzero(valid.to_numpy())

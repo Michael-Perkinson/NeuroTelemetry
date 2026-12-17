@@ -166,6 +166,7 @@ def _residual_and_peaks(
     """Residual per valid run, and peaks detected inside those runs only."""
     time_min = frame["time_min"].to_numpy(dtype=float)
     dff = frame["dff"].to_numpy(dtype=float)
+    compute_residual = residual is None
     if residual is None:
         residual = np.full(len(frame), np.nan)
     valid_idx = np.flatnonzero(valid.to_numpy())
@@ -186,7 +187,7 @@ def _residual_and_peaks(
         idx = valid_idx[start:end]
         if len(idx) < 5:
             continue
-        if np.isnan(residual[idx]).all():
+        if compute_residual:
             series = pd.Series(
                 dff[idx], index=pd.to_timedelta(time_min[idx], unit="min")
             )
