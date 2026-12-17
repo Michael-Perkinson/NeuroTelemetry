@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "task_id": "nt-trace-flags",
+  "executed_test_count": 21,
+  "failed_test_ids": [],
+  "flaky_test_ids": []
+}

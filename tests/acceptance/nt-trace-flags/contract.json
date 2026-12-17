@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "task_id": "nt-trace-flags",
+  "runner": "run_trace_flags.py",
+  "protected_paths": [
+    "tests/acceptance/nt-trace-flags/",
+    "tests/acceptance/",
+    "tests/test_photometry_report.py"
+  ]
+}

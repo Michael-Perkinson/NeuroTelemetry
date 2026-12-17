@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "task_id": "nt-psd-split",
+  "runner": "run_psd_split.py",
+  "protected_paths": [
+    "tests/acceptance/nt-psd-split/",
+    "tests/acceptance/",
+    "tests/test_respiratory_psd_analysis.py",
+    "tests/test_pressure_controller_psd.py"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "task_id": "nt-excel-safe",
+  "runner": "run_excel_safe.py",
+  "protected_paths": [
+    "tests/acceptance/nt-excel-safe/",
+    "tests/acceptance/",
+    "tests/acceptance/test_raw_layout.py",
+    "tests/test_export_data.py"
+  ]
+}
