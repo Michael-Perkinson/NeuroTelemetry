@@ -32,6 +32,19 @@ class TestExcelExportSafety(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), old_contents)
             self.assertEqual(list(folder.iterdir()), [destination])
 
+    def test_locked_destination_preserves_old_workbook(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            destination = self._export(folder, pd.DataFrame({"Value": [1]}))
+            old_contents = destination.read_bytes()
+            with (
+                patch.object(export_data.os, "replace", side_effect=PermissionError),
+                self.assertRaises(PermissionError),
+            ):
+                self._export(folder, pd.DataFrame({"Value": [2]}))
+            self.assertEqual(destination.read_bytes(), old_contents)
+            self.assertEqual(list(folder.iterdir()), [destination])
+
     def _export(self, folder: Path, raw: pd.DataFrame) -> Path:
         export_data.export_binned_data_to_excel(
             folder,
