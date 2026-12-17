@@ -78,6 +78,11 @@ crossing an outage or margin is not treated as fully covered.
       file is unbinned for inspecting peaks and
       plotting traces. The HTML report links to it. Existing binned exports are
       unchanged.
+      The file covers every aligned sample, including the handling window around
+      the injection and any samples outside `-pre_min`/`post_min`, so
+      `in_injection_gap` and `in_analysis_window` flag which rows the rest of the
+      report uses: filter to `in_analysis_window` to match the binned outputs and
+      to keep the injection artefact out of a plotted trace.
     - `binned_30min.csv`, `peaks.csv`, `lag.csv`: unchanged tables.
     - `peak_phases.csv`: the peak phase table (same as the `Peak phases`
       sheet).

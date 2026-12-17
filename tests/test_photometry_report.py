@@ -88,6 +88,15 @@ def test_report_bundle_exports_sample_level_aligned_trace_csv(tmp_path: Path) ->
     assert post_sample["temp_raw_c"] == 37.5
     assert post_sample["temp_baseline_relative_c"] == 1.5
     assert post_sample["activity"] == 21.0
+    assert bool(post_sample["in_injection_gap"])
+    assert not bool(post_sample["in_analysis_window"])
+    analysed_sample = trace.loc[trace["time_rel_s"] == 300.0].iloc[0]
+    assert not bool(analysed_sample["in_injection_gap"])
+    assert bool(analysed_sample["in_analysis_window"])
+    gap_rows = trace.loc[trace["time_rel_min"].abs() < 2.5]
+    assert not gap_rows.empty
+    assert gap_rows["in_injection_gap"].all()
+    assert not gap_rows["in_analysis_window"].any()
     html = paths["html"].read_text(encoding="utf-8")
     assert 'href="aligned_trace.csv"' in html
 

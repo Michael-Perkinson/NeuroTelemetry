@@ -424,15 +424,25 @@ def export_report_bundle(report: PhotometryReport, folder: Path) -> dict[str, Pa
     (folder / "summary.json").write_text(
         report_frame.to_json(orient="records", indent=2), encoding="utf-8"
     )
+    time_min = report.series["time_min"]
+    gap_min = float(report.summary.get("gap_min", float("nan")))
+    pre_min = float(report.summary.get("pre_min", float("nan")))
+    post_min = float(report.summary.get("post_min", float("nan")))
+    in_injection_gap = time_min.abs() < gap_min
+    in_analysis_window = (
+        time_min.between(-pre_min, post_min, inclusive="both") & ~in_injection_gap
+    )
     trace_csv = pd.DataFrame(
         {
-            "time_rel_s": report.series["time_min"] * 60.0,
-            "time_rel_min": report.series["time_min"],
+            "time_rel_s": time_min * 60.0,
+            "time_rel_min": time_min,
             "dff_465_raw": report.series["dff_raw"],
             "dff_465_baseline_relative": report.series["dff"],
             "temp_raw_c": report.series["temp_raw"],
             "temp_baseline_relative_c": report.series["temp"],
             "activity": report.series["activity"],
+            "in_injection_gap": in_injection_gap,
+            "in_analysis_window": in_analysis_window,
         }
     )
     trace_csv_path = folder / "aligned_trace.csv"
