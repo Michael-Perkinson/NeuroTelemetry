@@ -161,11 +161,13 @@ def _residual_and_peaks(
     sigma: float,
     peak_sigma: float,
     min_prominence: float,
+    residual: np.ndarray | None = None,
 ) -> tuple[np.ndarray, pd.DataFrame, float, float]:
     """Residual per valid run, and peaks detected inside those runs only."""
     time_min = frame["time_min"].to_numpy(dtype=float)
     dff = frame["dff"].to_numpy(dtype=float)
-    residual = np.full(len(frame), np.nan)
+    if residual is None:
+        residual = np.full(len(frame), np.nan)
     valid_idx = np.flatnonzero(valid.to_numpy())
     if len(valid_idx) == 0:
         return residual, pd.DataFrame(), float("nan"), float("nan")
@@ -184,10 +186,13 @@ def _residual_and_peaks(
         idx = valid_idx[start:end]
         if len(idx) < 5:
             continue
-        series = pd.Series(dff[idx], index=pd.to_timedelta(time_min[idx], unit="min"))
-        local = series.rolling("60s", center=True, min_periods=1).mean().to_numpy()
-        segment_residual = dff[idx] - local
-        residual[idx] = segment_residual
+        if np.isnan(residual[idx]).all():
+            series = pd.Series(
+                dff[idx], index=pd.to_timedelta(time_min[idx], unit="min")
+            )
+            local = series.rolling("60s", center=True, min_periods=1).mean().to_numpy()
+            residual[idx] = dff[idx] - local
+        segment_residual = residual[idx]
         if not np.isfinite(threshold):
             continue
         distance = max(1, int(round(0.1 / max(sample_step, 1e-9))))
@@ -413,7 +418,7 @@ def build_report(
     )
     sigma = 1.4826 * mad if np.isfinite(mad) else float("nan")
     residual, peaks, threshold, prominence = _residual_and_peaks(
-        frame, valid_residual, sigma, peak_sigma, min_prominence
+        frame, valid_residual, sigma, peak_sigma, min_prominence, residual
     )
     frame["residual"] = residual
     observed_min = _observed_minutes(frame.loc[valid, "time_min"].to_numpy())
