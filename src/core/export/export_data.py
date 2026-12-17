@@ -1,3 +1,5 @@
+import os
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -7,6 +9,8 @@ import pandas as pd
 
 from src.core.logger import log_error, log_info
 from src.core.respiratory.period_analysis import period_within_window
+
+EXCEL_MAX_DATA_ROWS = 1_048_575
 
 
 def summarize_peak_counts_per_window(
@@ -205,16 +209,37 @@ def export_binned_data_to_excel(
 ):
     output_folder.mkdir(parents=True, exist_ok=True)
     out_file = output_folder / excel_filename
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{out_file.stem}.", suffix=".xlsx", dir=output_folder
+    )
+    os.close(descriptor)
+    temporary_file = Path(temporary_name)
 
-    with pd.ExcelWriter(out_file, engine="openpyxl") as writer:
-        # Peaks + signals (same sheet as before)
-        peaks_binned.to_excel(writer, sheet_name="Binned Data", index=False, startrow=0)
-        start_row = len(peaks_binned) + 3
-        signal_binned.to_excel(
-            writer, sheet_name="Binned Data", index=False, startrow=start_row
-        )
+    try:
+        with pd.ExcelWriter(temporary_file, engine="openpyxl") as writer:
+            # Peaks + signals (same sheet as before)
+            peaks_binned.to_excel(
+                writer, sheet_name="Binned Data", index=False, startrow=0
+            )
+            start_row = len(peaks_binned) + 3
+            signal_binned.to_excel(
+                writer, sheet_name="Binned Data", index=False, startrow=start_row
+            )
 
-        # Raw data in a separate sheet
-        df_raw.to_excel(writer, sheet_name="Raw Data", index=False)
+            for sheet_number, start in enumerate(
+                range(0, len(df_raw), EXCEL_MAX_DATA_ROWS), start=1
+            ):
+                sheet_name = (
+                    "Raw Data" if sheet_number == 1 else f"Raw Data {sheet_number}"
+                )
+                df_raw.iloc[start : start + EXCEL_MAX_DATA_ROWS].to_excel(
+                    writer, sheet_name=sheet_name, index=False
+                )
+            if df_raw.empty:
+                df_raw.to_excel(writer, sheet_name="Raw Data", index=False)
+
+        os.replace(temporary_file, out_file)
+    finally:
+        temporary_file.unlink(missing_ok=True)
 
     log_info(f"Exported binned + raw data to {out_file}")

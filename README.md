@@ -261,7 +261,7 @@ Pressure analysis is written beside the telemetry file under
 Photometry analysis is written under
 `extracted_data/<recording_name>_PhotometryAnalysis/` and contains:
 
-- An Excel workbook with **Binned Data** and **Raw Data** sheets
+- An Excel workbook with a **Binned Data** sheet and raw-data sheets (**Raw Data**, **Raw Data 2**, etc.) when needed. Each raw-data sheet holds at most 1,048,575 data rows; completed workbooks replace the destination atomically so a failed export preserves the previous workbook.
 - Interactive HTML and static SVG plots
 - `analysis_config_<timestamp>.json` describing the alignment and binning settings
 
