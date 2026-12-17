@@ -52,7 +52,9 @@ def test_build_report_reuses_residual_for_peak_detection(monkeypatch) -> None:
     )
     expected = np.full(len(trace), np.nan)
     positions = np.flatnonzero(valid.to_numpy())
-    breaks = np.flatnonzero(np.diff(trace["time_min"].to_numpy()[positions]) > 1.5) + 1
+    breaks: np.typing.NDArray[np.intp] = (
+        np.flatnonzero(np.diff(trace["time_min"].to_numpy()[positions]) > 1.5) + 1
+    )
     for run in np.split(positions, breaks):
         if len(run) < 5:
             continue
